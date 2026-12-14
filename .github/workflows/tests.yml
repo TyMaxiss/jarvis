@@ -143,6 +143,15 @@ jobs:
           # Показываем в сводке Actions, какая проверка упала и что сообщил exe.
           function Invoke-JarvisCheck {
             & "$app\JarvisConsole.exe" @args | Tee-Object -Variable lines
+            # Если сервис оборвал соединение до первого байта звука, проверяем ещё один
+            # русский голос. Для успеха всё равно нужна реальная речь от Microsoft.
+            if ($LASTEXITCODE -and "$args" -eq '--test-voice edge' -and
+                $lines -match 'edge-tts: ConnectionClosedBeforeAudio:') {
+              "::warning::Microsoft закрыл соединение с голосом Дмитрий, пробуем Светлану"
+              $config = Join-Path $app 'edge-test.yaml'
+              'tts: {edge_voice: ru-RU-SvetlanaNeural}' | Set-Content -LiteralPath $config -Encoding utf8
+              & "$app\JarvisConsole.exe" @args --config $config | Tee-Object -Variable lines
+            }
             if ($LASTEXITCODE) {
               $message = ($lines | Select-Object -Last 1) -replace '(?:https?|wss?)://\S+', '[URL]'
               "::error title=JarvisConsole ${args}::$message"
