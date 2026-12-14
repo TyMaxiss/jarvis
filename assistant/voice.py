@@ -770,7 +770,7 @@ class VoiceLoop:
         иначе разговор рядом или эхо ответа получали бы ответ за ответом.
         """
         self._source.flush()
-        if followup and self._settings.followup_seconds > 0:
+        if followup and not self._stop_requested.is_set() and self._settings.followup_seconds > 0:
             self._listen(chime=False, seconds=self._settings.followup_seconds)
         else:
             self._enter_idle()

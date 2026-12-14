@@ -189,17 +189,10 @@ def test_key_typed_in_settings_is_used_before_saving(monkeypatch: pytest.MonkeyP
     assert fake.client_kwargs["api_key"] == "sk-new-key-1234567890"
 
 
-def test_model_that_needs_responses_api_is_explained(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-openai-key-123456")
-    error = status_error(
-        openai.BadRequestError,
-        400,
-        "Function tools with reasoning_effort are not supported for gpt-6-astra in /v1/chat/completions. "
-        "To use function tools, use /v1/responses or set reasoning_effort to 'none'.",
-    )
-    client, _ = make([error], profile="openai", profiles={"openai": {"model": "gpt-6-astra"}})
-    with pytest.raises(LlmError, match="gpt-6-astra вызывает действия только через Responses API"):
-        client.complete([{"role": "user", "content": "привет"}], tools=[{"type": "function"}])
+def test_openai_compatible_service_keeps_chat_completions_for_same_model_name() -> None:
+    client, fake = make([text_reply("Да.")], profile="ollama", profiles={"ollama": {"model": "gpt-6-astra"}})
+    client.complete([{"role": "user", "content": "привет"}])
+    assert fake.requests[0]["messages"] == [{"role": "user", "content": "привет"}]
 
 
 def test_claude_has_no_effort_none() -> None:

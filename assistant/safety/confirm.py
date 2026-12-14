@@ -123,6 +123,8 @@ class VoiceConfirmer:
 
     def _ask(self, question: str, cancel: threading.Event) -> str | None:
         """Задаёт вопрос и ждёт ответа; None — ответа не было."""
+        if cancel.is_set():  # остановили ещё до запуска потока голосового подтверждения
+            return None
         self._speech.say(question)
         spoken_by = time.monotonic() + 30
         while not self._speech.wait_idle(timeout=0.1) and time.monotonic() < spoken_by:

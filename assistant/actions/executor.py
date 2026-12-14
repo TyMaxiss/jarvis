@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -131,6 +132,7 @@ class ActionExecutor:
         confirmer: Confirmer | None = None,
         on_step: Callable[[int, int, StepResult], None] | None = None,
         request: str | None = None,
+        cancel: threading.Event | None = None,
     ) -> RunResult:
         """Выполняет шаги по порядку; при первой ошибке останавливается.
 
@@ -149,6 +151,7 @@ class ActionExecutor:
                 способ, заданный при создании исполнителя.
             on_step: вызывается после каждого шага с его номером, числом шагов и итогом.
             request: id фразы, к которой относятся шаги (для журнала и Истории).
+            cancel: после остановки не запрашивать подтверждение и не начинать следующие шаги.
         """
         context = {"source": source, "command_id": command_id, "phrase": phrase, "request": request}
         decisions = [self.policy.evaluate(step.action, step.args) for step in planned]
@@ -162,6 +165,8 @@ class ActionExecutor:
             return RunResult([StepResult(step.action.name, step.args_dict(), StepStatus.FORBIDDEN, text)],
                              StepStatus.FORBIDDEN)  # fmt: skip
 
+        if cancel is not None and cancel.is_set():
+            return RunResult([], StepStatus.CANCELLED)
         needs_confirm = require_confirm or any(d.verdict is Verdict.CONFIRM for d in decisions)
         if needs_confirm and not self.dry_run:
             reasons = {d.reason for d in decisions if d.reason}
@@ -176,6 +181,9 @@ class ActionExecutor:
 
         result = RunResult()
         for number, step in enumerate(planned, start=1):
+            if cancel is not None and cancel.is_set():
+                result.status = StepStatus.CANCELLED
+                break
             step_result = self._run_step(step, context)
             result.steps.append(step_result)
             if on_step is not None:

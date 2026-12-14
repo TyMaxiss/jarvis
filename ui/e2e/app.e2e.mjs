@@ -37,6 +37,10 @@ try {
   await main.getByRole('button', { name: 'Проверить', exact: true }).click()
   await main.getByRole('status').waitFor({ timeout: 15000 })
   results.check = await main.getByRole('status').textContent()
+  await main.getByLabel('Модель', { exact: true }).selectOption('gpt-6.3-astra')
+  await main.getByRole('button', { name: 'Проверить', exact: true }).click()
+  await main.getByRole('status').waitFor({ timeout: 15000 })
+  results.astraCheck = await main.getByRole('status').textContent()
   await main.getByRole('button', { name: 'Использовать ChatGPT' }).click()
   await main.getByText(/^Сохранено/).waitFor({ timeout: 15000 })
   results.saved = await main.getByText(/^Сохранено/).textContent()
@@ -48,6 +52,17 @@ try {
   await main.getByRole('radio', { name: 'Светлая' }).click()
   await main.waitForFunction(() => document.documentElement.dataset.theme === 'light')
   results.theme = await main.evaluate(() => document.documentElement.dataset.theme)
+
+  // Настоящий клик в центре шара должен остановить ассистента, а не только спрятать окно.
+  await main.getByRole('radio', { name: 'Сфера', exact: true }).click()
+  const overlay = await open('overlay', { width: 440, height: 420 })
+  const orb = overlay.getByRole('button', { name: 'Остановить ассистента' })
+  await orb.waitFor({ timeout: 5000 })
+  await overlay.evaluate(() => window.pywebview.api.voice_listen())
+  await overlay.locator('.orb-present').waitFor({ timeout: 5000 })
+  await orb.click()
+  results.orbStop = await overlay.getByText('Остановлено', { exact: true }).first().innerText({ timeout: 5000 })
+  await overlay.locator('.orb-present').waitFor({ state: 'detached', timeout: 5000 })
 
   // Быстрый чат: команда выполняется конвейером, ход приходит событиями.
   const chat = await open('chat', { width: 620, height: 400 })

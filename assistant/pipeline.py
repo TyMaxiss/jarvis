@@ -155,7 +155,7 @@ class Pipeline:
         return self._lock.locked()
 
     def cancel(self) -> None:
-        """Прерывает задачу нейросети. Можно звать из любого потока."""
+        """Прерывает задачу нейросети или оставшиеся шаги команды. Можно звать из любого потока."""
         self._cancel.set()
 
     def stop(self) -> None:
@@ -199,6 +199,8 @@ class Pipeline:
         else:
             stops = self._stops
             with self._lock:
+                # Сбрасываем до проверки счётчика, чтобы не потерять «стоп» во время матчинга.
+                self._cancel.clear()
                 if self._stops != stops:  # пока фраза ждала очереди, ассистента остановили
                     log.info("«%s» не выполняю: ассистента остановили", text)
                     result = self._stopped(text)
@@ -231,6 +233,7 @@ class Pipeline:
         request = new_request()
         stops = self._stops
         with self._lock:
+            self._cancel.clear()
             if self._stops != stops:  # пока команда ждала очереди, ассистента остановили
                 result = self._stopped(phrase)
                 self._journal_phrase(result, source)
@@ -238,7 +241,7 @@ class Pipeline:
             started = time.perf_counter()
             outcome = self._run_command(matched, phrase, source, confirmer, request)
             total_ms = (time.perf_counter() - started) * 1000
-        if outcome.reply:
+        if outcome.reply and stops == self._stops:
             self._speaker.say(outcome.reply)
         match = MatchResult("matched", phrase, [matched])
         result = PipelineResult(
@@ -267,6 +270,8 @@ class Pipeline:
         started = time.perf_counter()
         match = self._matcher.match(text, self._window_provider())
         match_ms = (time.perf_counter() - started) * 1000
+        if self._cancel.is_set():
+            return self._stopped(text)
 
         if not match.matched:
             log.info("«%s» не найдена локально (%s) — маршрут LLM", text, match.reason or match.status)
@@ -278,7 +283,6 @@ class Pipeline:
                 reply = "Не знаю такой команды"
                 self._speaker.say(reply)
             else:
-                self._cancel.clear()
                 agent = llm_agent.run(
                     text,
                     confirmer=confirmer,
@@ -305,12 +309,12 @@ class Pipeline:
         for matched in match.matches:
             outcome = self._run_command(matched, text, source, confirmer, request)
             outcomes.append(outcome)
-            if not outcome.run.ok:
+            if self._cancel.is_set() or not outcome.run.ok:
                 break
         reply = " ".join(o.reply for o in outcomes if o.reply)
         total_ms = (time.perf_counter() - started) * 1000
         log.info("Задержки: матчинг %.0f мс, текст → результат %.0f мс", match_ms, total_ms)
-        if reply:
+        if reply and not self._cancel.is_set():
             self._speaker.say(reply)
         return PipelineResult(text, "local", match, outcomes, reply, match_ms, total_ms, request=request)
 
@@ -337,6 +341,7 @@ class Pipeline:
             confirmer=confirmer,
             on_step=self.on_command_step,
             request=request,
+            cancel=self._cancel,
         )
         if run.status is StepStatus.CANCELLED:
             reply: str | None = "Отменено"

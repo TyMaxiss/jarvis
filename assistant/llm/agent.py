@@ -262,7 +262,7 @@ class Agent:
                     exchange.append({"role": "tool", "tool_call_id": call.id, "content": _CANCELLED_TOOL})
                     continue
                 step = self._run_tool(
-                    len(result.steps) + 1, call.name, call.arguments, text, confirmer, request
+                    len(result.steps) + 1, call.name, call.arguments, text, confirmer, cancel, request
                 )
                 result.steps.append(step)
                 if on_step is not None:
@@ -274,6 +274,9 @@ class Agent:
                 elif image and self._settings.active.vision:
                     message["_image"] = base64.b64encode(image).decode("ascii")
                 exchange.append(message)
+            if cancel.is_set():  # в том числе на последнем шаге — не озвучиваем превышение лимита
+                result.status = AgentStatus.CANCELLED
+                break
         else:
             self._finish(result, AgentStatus.STEP_LIMIT, _STEP_LIMIT_REPLY, exchange)
 
@@ -341,6 +344,7 @@ class Agent:
         raw_args: str,
         phrase: str,
         confirmer: Confirmer | None,
+        cancel: threading.Event,
         request: str | None = None,
     ) -> AgentStep:
         """Выполняет вызов инструмента; любой исход становится текстом для модели."""
@@ -362,6 +366,7 @@ class Agent:
             phrase=phrase,
             question=confirm_question(planned[0]),
             confirmer=confirmer,
+            cancel=cancel,
             request=request,
         )
         if run.status is StepStatus.CANCELLED:

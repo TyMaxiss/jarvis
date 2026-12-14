@@ -1,0 +1,211 @@
+"""ChatGPT через Responses API. Настоящий SDK OpenAI, поток событий без выхода в сеть."""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import openai
+import pytest
+
+from assistant.actions.executor import ActionExecutor
+from assistant.actions.registry import ActionRegistry
+from assistant.config import LlmConfig
+from assistant.journal import ActionJournal
+from assistant.llm.agent import Agent
+from assistant.llm.client import LlmCancelled, LlmClient, LlmError, LlmRefused
+from assistant.llm.providers import PROVIDERS
+from assistant.logging_setup import SecretMasker
+from assistant.safety.confirm import StaticConfirmer
+from assistant.safety.policy import SafetyPolicy
+from tests.conftest import RecordingSpeaker
+from tests.test_llm_http import sse
+
+
+def completed(*output: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "response.completed",
+        "response": {"id": "resp_1", "status": "completed", "output": output},
+    }
+
+
+def text_events(*pieces: str) -> list[dict[str, Any]]:
+    message = {
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "phase": "final_answer",
+        "content": [{"type": "output_text", "text": "".join(pieces), "annotations": []}],
+    }
+    return [{"type": "response.output_text.delta", "delta": piece} for piece in pieces] + [completed(message)]
+
+
+class Server:
+    def __init__(self, *answers: list[dict[str, Any]]) -> None:
+        self.answers = list(answers)
+        self.requests: list[dict[str, Any]] = []
+
+    def send(self, request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/v1/responses"
+        self.requests.append(json.loads(request.content))
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse(self.answers.pop(0))
+        )
+
+    def client(self, settings: LlmConfig) -> LlmClient:
+        def factory(**kwargs: Any) -> openai.OpenAI:
+            return openai.OpenAI(
+                **kwargs, http_client=httpx2.Client(transport=httpx2.MockTransport(self.send))
+            )
+
+        return LlmClient(settings, factory=factory, api_key="sk-test")
+
+
+def chatgpt(model: str = "gpt-6.3-astra", **options: Any) -> LlmConfig:
+    return LlmConfig.model_validate(
+        {
+            "profile": "openai",
+            "profiles": {"openai": {"model": model, **options}},
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.3-astra",
+    ],
+)
+def test_new_models_stream_via_responses(model: str) -> None:
+    assert model in PROVIDERS["openai"].models
+    server = Server(text_events("Первое. ", "Второе."))
+    pieces: list[str] = []
+    reply = server.client(chatgpt(model)).complete(
+        [{"role": "user", "content": "расскажи"}], on_text=pieces.append
+    )
+    assert pieces == ["Первое. ", "Второе."] and reply.text == "".join(pieces)
+    assert reply.first_token_ms is not None and reply.total_ms >= reply.first_token_ms
+    (request,) = server.requests
+    assert request["model"] == model and request["stream"] is True and request["store"] is False
+    assert request["input"] == [{"role": "user", "content": "расскажи"}]
+    assert not {"messages", "reasoning_effort", "reasoning", "temperature"} & request.keys()
+
+
+def test_responses_round_trip_with_tools_image_and_history(tmp_path: Path) -> None:
+    reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "encrypted"}
+    call = {
+        "type": "function_call",
+        "name": "describe_screen",
+        "call_id": "call_1",
+        "id": "fc_1",
+        "arguments": '{"title":"Окно"}',
+        "status": "completed",
+    }
+    server = Server(
+        [
+            {"type": "response.function_call_arguments.delta", "delta": '{"title":'},
+            {"type": "response.output_item.done", "item": call, "output_index": 1},
+            completed(reasoning, call),
+        ],
+        text_events("Красный ", "квадрат."),
+        text_events("Да."),
+    )
+    settings = chatgpt(effort="low", max_tokens=1024)
+    speaker = RecordingSpeaker()
+    registry = ActionRegistry()
+    calls = []
+
+    @registry.action("describe_screen", "Посмотреть на экран")
+    def describe_screen(title: str = "") -> str:
+        calls.append(title)
+        return "Снимок"
+
+    executor = ActionExecutor(
+        registry, SafetyPolicy(), StaticConfirmer(False), ActionJournal(tmp_path / "j.jsonl", SecretMasker())
+    )
+    agent = Agent(
+        settings,
+        executor,
+        speaker,
+        client_factory=lambda: server.client(settings),
+        attachments=lambda: b"img",
+    )
+    result = agent.run("что на экране")
+    assert result.ok and calls == ["Окно"] and speaker.said == ["Красный квадрат."]
+    assert agent.run("он красный?").ok
+    first, second, third = server.requests
+    assert first["reasoning"] == {"effort": "low"} and first["max_output_tokens"] == 1024
+    assert first["include"] == ["reasoning.encrypted_content"]
+    assert first["input"][0]["role"] == "system" and first["input"][1]["content"].endswith("что на экране")
+    (tool,) = first["tools"]
+    assert tool["type"] == "function" and tool["name"] == "describe_screen" and tool["strict"] is False
+    assert "title" in tool["parameters"]["properties"]
+    assert second["input"][-3:] == [
+        reasoning,
+        call,
+        {
+            "type": "function_call_output",
+            "call_id": "call_1",
+            "output": [
+                {"type": "input_text", "text": "Снимок"},
+                {"type": "input_image", "image_url": "data:image/jpeg;base64,aW1n"},
+            ],
+        },
+    ]
+    assert third["input"][-3]["output"] == "Снимок"  # в истории нет снимка
+    assert third["input"][-2]["phase"] == "final_answer"
+    assert third["input"][-1]["content"].endswith("он красный?")
+
+
+@pytest.mark.parametrize(
+    ("events", "error", "match"),
+    [
+        (
+            [{"type": "response.failed", "response": {"error": {"message": "Сбой", "code": "server_error"}}}],
+            LlmError,
+            "Сбой",
+        ),
+        (
+            [
+                {
+                    "type": "response.incomplete",
+                    "response": {"incomplete_details": {"reason": "max_output_tokens"}},
+                }
+            ],
+            LlmError,
+            "лимит токенов",
+        ),
+        ([{"type": "response.refusal.done", "refusal": "Нет"}], LlmRefused, "отказалась"),
+        ([{"type": "response.function_call_arguments.delta", "delta": "{}"}], LlmError, "прервалось"),
+        ([completed()], LlmError, "пустой ответ"),
+    ],
+)
+def test_no_tool_execution_on_failed_or_partial_response(
+    events: list[dict[str, Any]], error: type[LlmError], match: str
+) -> None:
+    with pytest.raises(error, match=match):
+        Server(events).client(chatgpt()).complete([{"role": "user", "content": "проверка"}])
+
+
+def test_stop_interrupts_responses_stream() -> None:
+    cancel = threading.Event()
+    pieces = []
+
+    def receive(text: str) -> None:
+        pieces.append(text)
+        cancel.set()
+
+    with pytest.raises(LlmCancelled):
+        Server(text_events("Первое.", "Второе.")).client(chatgpt()).complete(
+            [{"role": "user", "content": "расскажи"}], on_text=receive, cancel=cancel
+        )
+    assert pieces == ["Первое."]

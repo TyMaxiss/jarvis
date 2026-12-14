@@ -35,13 +35,14 @@ PROVIDERS: dict[str, ProviderInfo] = {
         key_example=DEEPSEEK.example,
         note="Быстрая и недорогая. Ключ работает, только если на счёте есть деньги.",
     ),
-    # Только модели, которые в Chat Completions вызывают инструменты (с reasoning_effort "none").
-    # GPT-6 Astra и GPT-6.1 Sol делают это лишь через Responses API — их здесь нет.
     "openai": ProviderInfo(
-        models=("gpt-6-luna", "gpt-5.4-mini", "gpt-6-sol", "gpt-5.5"),
+        models=(
+            "gpt-6-luna", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
+            "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-5.5", "gpt-5.4-mini",
+        ),
         key_url="https://platform.openai.com/settings/organization/api-keys",
         key_example=OPENAI.example,
-        note="Модели OpenAI. В списке те, что умеют вызывать действия; быстрее всех — `gpt-6-luna`.",
+        note="По умолчанию выбрана `gpt-6-luna`. Доступ к другим моделям зависит от вашего ключа OpenAI.",
     ),
     "anthropic": ProviderInfo(
         models=("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),

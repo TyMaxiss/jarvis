@@ -40,8 +40,7 @@ def test_every_default_profile_has_provider_info() -> None:
     for name in DEFAULT_LLM_PROFILES:
         assert name in PROVIDERS, name
     assert PROVIDERS["openai"].models[0] == "gpt-6-luna"
-    # Модели, которым для инструментов нужен Responses API, в список не попадают.
-    assert not {"gpt-6-astra", "gpt-6.1-sol"} & set(PROVIDERS["openai"].models)
+    assert {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.3-astra"} <= set(PROVIDERS["openai"].models)
     assert PROVIDERS["anthropic"].models[0] == DEFAULT_LLM_PROFILES["anthropic"]["model"]
 
 

@@ -249,9 +249,12 @@ def test_missing_key_says_unavailable(tmp_path: Path, monkeypatch: pytest.Monkey
     assert w.speaker.said == ["Нейросеть недоступна"]
 
 
-def test_cancel_skips_remaining_tools(tmp_path: Path) -> None:
+@pytest.mark.parametrize("max_steps", [1, 15])
+def test_cancel_skips_remaining_tools(tmp_path: Path, max_steps: int) -> None:
     cancel = threading.Event()
-    w = World(tmp_path, [tool_reply(("open_app", {"name": "A"}), ("open_app", {"name": "B"}))])
+    w = World(
+        tmp_path, [tool_reply(("open_app", {"name": "A"}), ("open_app", {"name": "B"}))], max_steps=max_steps
+    )
     result = w.agent.run("открой две программы", cancel=cancel, on_step=lambda step: cancel.set())
     assert result.status is AgentStatus.CANCELLED
     assert w.calls == ["open_app:A"] and len(w.fake.requests) == 1

@@ -64,14 +64,23 @@ describe('Orb', () => {
     expect(container.querySelector('.orb-dots')!.getAttribute('data-state')).toBe('working')
   })
 
-  it('клик прячет сферу с итогом команды', () => {
+  it.each(['listening', 'recognizing', 'working', 'done'] as const)('клик по шару останавливает ассистента в состоянии %s', (mode) => {
+    call.mockClear()
+    const { container } = render(<Orb state={{ ...initialOverlay, mode }} level={0} present />)
+    expect(screen.getByRole('button', { name: 'Остановить ассистента' })).toBeTruthy()
+    fireEvent.click(container.querySelector('.orb-layer')!)
+    expect(call.mock.calls).toEqual([['voice_stop']])
+  })
+
+  it('клик по карточке прячет итог команды', () => {
+    call.mockClear()
     const state = run([
       { type: 'recognized', payload: { text: 'громче' } },
       { type: 'result', payload: { id: 1, time: '12:00', phrase: 'громче', route: 'local', reply: '', ok: true, ms: 300, source: 'voice' } },
     ])
     const { container } = render(<Orb state={state} level={0} present />)
     fireEvent.click(container.querySelector('.orb-card')!)
-    expect(call).toHaveBeenCalledWith('overlay_dismiss')
+    expect(call.mock.calls).toEqual([['overlay_dismiss']])
   })
 
   it('подтверждение отвечает кнопками, а клик мимо них сферу не прячет', () => {
@@ -85,5 +94,8 @@ describe('Orb', () => {
     expect(call).toHaveBeenCalledWith('confirm_answer', 'c1', true)
     expect(call).toHaveBeenCalledWith('confirm_answer', 'c1', false)
     expect(call).not.toHaveBeenCalledWith('overlay_dismiss')
+    expect(call).not.toHaveBeenCalledWith('voice_stop')
+    fireEvent.click(screen.getByRole('button', { name: 'Остановить ассистента' }))
+    expect(call).toHaveBeenLastCalledWith('voice_stop')
   })
 })

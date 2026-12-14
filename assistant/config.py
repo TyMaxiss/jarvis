@@ -239,8 +239,8 @@ class LlmProfile(_Section):
     effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = Field(
         None,
         description=(
-            "Сколько модели думать перед ответом: ChatGPT — reasoning_effort (none — не думать), "
-            "Claude — effort (low — быстрее всего)"
+            "Сколько модели думать перед ответом. В Chat Completions none отключает рассуждения, "
+            "в Responses API оставляет уровень по умолчанию. У Claude быстрее всего low."
         ),
     )
     fallbacks: bool = Field(
@@ -277,9 +277,8 @@ DEFAULT_LLM_PROFILES: dict[str, dict[str, Any]] = {
         "model": "gpt-6-luna",
         "api_key_env": "OPENAI_API_KEY",
         "vision": True,
-        # С GPT-5.4 Chat Completions вызывает инструменты только без рассуждений:
-        # reasoning_effort "none" (developers.openai.com, Migrate to Responses).
-        # temperature не задана: при других effort модели её не принимают.
+        # В Chat Completions инструменты требуют reasoning_effort "none".
+        # Для Responses API в этом случае оставляем уровень модели по умолчанию.
         "effort": "none",
     },
     "anthropic": {

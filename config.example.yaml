@@ -125,10 +125,10 @@ llm:
     openai:
       title: ChatGPT
       base_url: https://api.openai.com/v1
-      model: gpt-6-luna                    # ещё gpt-5.4-mini, gpt-6-sol, gpt-5.5
+      model: gpt-6-luna                    # например, gpt-6.3-astra, gpt-6.2-sol, gpt-6.1-terra
       api_key_env: OPENAI_API_KEY
       vision: true
-      effort: none                         # без рассуждений: иначе модели OpenAI не вызывают действия
+      effort: none                         # Chat Completions — без рассуждений, Responses — уровень по умолчанию
     anthropic:
       title: Claude
       provider: anthropic                  # через официальный SDK anthropic
@@ -155,7 +155,7 @@ ui:
   theme: dark                    # dark или light
   accent: "#7c6cff"              # акцентный цвет
   overlay: true                  # оверлей внизу экрана: что услышал и что делает
-  overlay_style: classic         # classic — плашка, orb — сфера, которая отзывается на голос
+  overlay_style: classic         # classic — плашка, orb — сфера (нажатие на шар останавливает ассистента)
   overlay_keep: false            # true — итог голосовой команды виден до следующей фразы (клик — спрятать)
   quick_chat_key: ctrl+alt+enter # окно для команды текстом
   start_minimized: false         # true — при запуске сразу свернуться в трей

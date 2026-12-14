@@ -192,6 +192,10 @@ class SpeechQueue:
         """Прерывает речь и выбрасывает всё, что ещё не произнесено."""
         with self._cond:
             self._generation += 1
+            # Синтез в облаке может ещё идти. Его ответ уже не прозвучит и не должен
+            # удерживать голосовой цикл в режиме «слушать только стоп».
+            self._pending = 0
+            self._cond.notify_all()
         self._player.stop()
 
     def wait_idle(self, timeout: float | None = None) -> bool:
@@ -217,8 +221,10 @@ class SpeechQueue:
         with self._cond:
             return item.generation == self._generation
 
-    def _done(self) -> None:
+    def _done(self, item: _Item) -> None:
         with self._cond:
+            if item.generation != self._generation:
+                return
             self._pending -= 1
             if self._pending == 0:
                 self._cond.notify_all()
@@ -226,12 +232,10 @@ class SpeechQueue:
     def _synth_worker(self) -> None:
         while (item := self._texts.get()) is not None:
             if not self._is_current(item):
-                self._done()
                 continue
             self._ahead.acquire()  # освобождает поток воспроизведения, когда берёт фразу
             if not self._is_current(item):  # пока ждали, речь прервали
                 self._ahead.release()
-                self._done()
                 continue
             try:
                 if item.audio is None:
@@ -240,7 +244,7 @@ class SpeechQueue:
             except Exception:
                 log.exception("Ошибка озвучки")
                 self._ahead.release()
-                self._done()
+                self._done(item)
                 continue
             self._sounds.put(item)
         self._sounds.put(None)
@@ -257,7 +261,7 @@ class SpeechQueue:
             except Exception:
                 log.exception("Ошибка воспроизведения")
             finally:
-                self._done()
+                self._done(item)
 
     def _synthesize(self, text: str) -> tuple[np.ndarray, int]:
         fallback = self._fallback

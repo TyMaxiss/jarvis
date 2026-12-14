@@ -404,7 +404,7 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
         <Field label="Оверлей" hint="Внизу экрана: что услышал и что делает">
           <Toggle label="Оверлей" checked={ui.overlay} onChange={(overlay) => update('ui', { overlay })} />
         </Field>
-        <Field label="Оформление оверлея" hint="Сфера — шар, который отзывается на голос, и карточка с ответом">
+        <Field label="Оформление оверлея" hint="Нажмите на шар, чтобы остановить прослушивание, задачу и озвучку">
           <Segmented<OverlayStyle>
             label="Оформление оверлея"
             value={ui.overlay_style}
@@ -416,7 +416,7 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
             onChange={(overlay_style) => update('ui', { overlay_style })}
           />
         </Field>
-        <Field label="Итог голосовой команды" hint="Виден в оверлее до следующей фразы; клик по оверлею — спрятать">
+        <Field label="Итог голосовой команды" hint="Виден до следующей фразы. Нажмите на карточку или плашку, чтобы скрыть">
           <Toggle
             label="Итог голосовой команды"
             checked={ui.overlay_keep}

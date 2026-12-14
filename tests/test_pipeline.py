@@ -256,6 +256,25 @@ def test_command_with_stop_word_is_still_a_command(tmp_path: Path) -> None:
     assert pipeline.is_stop("Джарвис, отмени")
 
 
+def test_stop_skips_remaining_commands_and_speech(tmp_path: Path) -> None:
+    pipeline, speaker, calls = build(tmp_path)
+    pipeline.on_command_step = lambda *_: pipeline.stop()
+    pipeline.handle_text("громкость на 10 и который час", "voice")
+    assert calls == ["volume:10"] and speaker.said == []
+    pipeline.on_command_step = None
+    pipeline.handle_text("который час", "voice")
+    assert speaker.said == ["Сейчас 12:00"]
+
+
+def test_stop_skips_remaining_steps_of_one_command(tmp_path: Path) -> None:
+    pipeline, speaker, calls = build(tmp_path)
+    command = next(c for c in pipeline_commands(tmp_path) if c.id == "time")
+    command = command.model_copy(update={"steps": command.steps * 2})
+    pipeline.on_command_step = lambda *_: pipeline.stop()
+    result = pipeline.run_command(command)
+    assert not result.ok and calls == ["time"] and speaker.said == []
+
+
 def test_stop_does_not_wait_for_running_task(tmp_path: Path) -> None:
     # Задача нейросети идёт и держит конвейер; «стоп» из другого потока не ждёт её, а прерывает.
     pipeline, _, _ = build(tmp_path)

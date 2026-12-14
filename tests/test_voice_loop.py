@@ -509,6 +509,15 @@ def test_silence_and_quiet_noise_do_nothing(value: int) -> None:
 # --- «Стоп» / «отмена» ----------------------------------------------------------------
 
 
+def test_stop_button_during_task_does_not_start_followup() -> None:
+    h = Harness(np.concatenate([silence(500), speech(WAKE, 300), speech(5001, 700), silence(1200)]))
+    h.task = lambda text: h.loop.interrupt()
+    h.run()
+    assert h.handled == ["Открой ютуб."]
+    assert h.loop.state is VoiceState.IDLE
+    assert "listening" not in [kind for kind, _ in h.status.events]
+
+
 def test_stop_word_cancels_running_task() -> None:
     # Задача ждёт, пока её прервут. «Стоп» прерывает её; продолжение без имени после этого
     # не слушается, а следующее обращение по имени снова работает.

@@ -44,6 +44,7 @@ from assistant.ui.windows import UI_DIST
 from assistant.updates import Release, Updater
 from tests.conftest import NO_WINDOW, ROOT
 from tests.test_llm_http import delta_chunk, sse
+from tests.test_responses import text_events
 from tests.ui_fakes import FakeAgent, FakeVolume
 
 pytestmark = pytest.mark.skipif(
@@ -76,9 +77,13 @@ class FakeOpenAI:
                 length = int(self.headers.get("Content-Length", 0))
                 server.requests.append(json.loads(self.rfile.read(length)))
                 server.headers.append({k.lower(): v for k, v in self.headers.items()})
-                body = sse(
-                    [delta_chunk({"role": "assistant", "content": "Готово"}), delta_chunk({}, finish="stop")]
-                )
+                if self.path == "/v1/responses":
+                    body = sse(text_events("Готово"))
+                else:
+                    body = sse([
+                        delta_chunk({"role": "assistant", "content": "Готово"}),
+                        delta_chunk({}, finish="stop"),
+                    ])
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(body)))
@@ -125,6 +130,12 @@ class BridgeHost:
 
     def set_overlay_style(self, style: str) -> None:
         self.calls.append(("overlay_style", style))
+
+    def overlay_glass(self) -> bool:
+        return False
+
+    def overlay_glass_next(self) -> bool:
+        return False
 
     def quit(self) -> None:
         self.calls.append(("quit",))
@@ -233,6 +244,9 @@ def test_interface_with_real_python(
     pipeline.on_command_step = lambda n, total, step: activity.step(n, total, step.action, step.text, step.ok)
     host = BridgeHost()
     controller.host = host
+    # Без микрофона: подаём состояние слушания и отслеживаем реальный путь остановки через конвейер.
+    monkeypatch.setattr(controller, "voice_listen", lambda: controller.on_voice_state("listening"))
+    pipeline.on_stop.append(lambda: controller.on_voice_state("idle"))
     bridge = serve_bridge(controller, host)
     shots = Path(os.environ.get("JARVIS_UI_E2E_SHOTS") or tmp_path / "shots")
     shots.mkdir(parents=True, exist_ok=True)
@@ -252,21 +266,26 @@ def test_interface_with_real_python(
 
     # Главная: состояние пришло из Python.
     assert "голос" in results["heading"].lower() and results["llmCard"] == "DeepSeek"
-    # Проверка связи ушла на сервер с вставленным ключом, как запрос агента: с инструментом
-    # и без рассуждений (иначе модели OpenAI не вызывают инструменты).
-    check = fake_openai.requests[0]
+    # Две проверки связи с инструментом — через Chat Completions и через Responses.
+    check, astra = fake_openai.requests
     assert fake_openai.headers[0]["authorization"] == f"Bearer {KEY}"
     assert check["model"] == "gpt-6-luna" and check["reasoning_effort"] == "none"
     assert check["tools"][0]["function"]["name"] == "ping"
     assert results["check"].startswith("Работает: ответ за")
+    assert astra["model"] == "gpt-6.3-astra" and astra["tools"][0]["name"] == "ping"
+    assert astra["store"] is False and results["astraCheck"].startswith("Работает: ответ за")
     # Сохранение: ключ в .env, профиль в config.yaml, в окне — только хвост ключа.
     assert f"OPENAI_API_KEY='{KEY}'" in env_path.read_text(encoding="utf-8")
     saved = settings.load()
     assert saved.llm.profile == "openai" and saved.ui.theme == "light"
-    assert results["saved"] == "Сохранено. Отвечает ChatGPT · gpt-6-luna"
+    assert saved.llm.active.model == "gpt-6.3-astra"
+    assert results["saved"] == "Сохранено. Отвечает ChatGPT · gpt-6.3-astra"
     assert "сейчас" in results["chatgptTile"] and "ключ сохранён" in results["chatgptTile"]
     assert results["keyPlaceholder"].startswith("Сохранён ••••7890")
     assert results["theme"] == "light"
+    assert saved.ui.overlay_style == "orb"
+    assert results["orbStop"] == "Остановлено" and not controller.overlay.visible
+    assert ("hide", "overlay") in host.calls
     # Быстрый чат: команда выполнена (dry-run), шаг и итог дошли до окна и до главной.
     assert "Шаг 1" in results["chatSteps"]
     assert results["chatStop"].startswith("стоп") and "Остановлено" in results["chatStop"]

@@ -113,7 +113,7 @@ class Api:
 
     @_logged
     def voice_stop(self) -> None:
-        self._controller.voice_stop()
+        self._controller.voice_stop(from_overlay=self._window == "overlay")
 
     @_logged
     def send_text(self, text: str) -> None:

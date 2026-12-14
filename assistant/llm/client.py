@@ -70,7 +70,7 @@ class LlmReply:
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     reasoning: str = ""  # reasoning_content: DeepSeek в режиме рассуждений требует вернуть его
-    native: Any = None  # ответ в формате провайдера (Claude: блоки, которые возвращаются как есть)
+    native: Any = None  # блоки Claude или элементы Responses API для следующего запроса
     first_token_ms: float | None = None
     total_ms: float = 0.0
 
@@ -152,11 +152,6 @@ def describe_error(exc: Exception, profile: LlmProfile, key: str = "") -> str:
     if isinstance(exc, openai.APIConnectionError):
         hint = " — запущена ли Ollama?" if "11434" in profile.base_url else ""
         return f"нет связи с {profile.base_url}{hint}"
-    if isinstance(exc, openai.BadRequestError) and "/v1/responses" in detail:
-        return (
-            f"модель {profile.model} вызывает действия только через Responses API — "
-            "выберите в настройках другую модель, например gpt-6-luna"
-        )
     if isinstance(exc, openai.APIStatusError):
         if exc.status_code == 402:
             return "на счёте провайдера закончились деньги (402)"
@@ -326,26 +321,33 @@ class LlmClient:
         import openai
 
         started = time.perf_counter()
-        request: dict[str, Any] = {
-            "model": self.profile.model,
-            "messages": public_messages(messages),
-            "stream": True,
-        }
-        if self.profile.temperature is not None:
-            request["temperature"] = self.profile.temperature
-        if self.profile.effort is not None:
-            request["reasoning_effort"] = self.profile.effort
-        if self.profile.max_tokens is not None:
-            limit = "max_completion_tokens" if uses_completion_tokens(self.profile) else "max_tokens"
-            request[limit] = self.profile.max_tokens
-        if tools:
-            request["tools"] = list(tools)
+        request: dict[str, Any] = {"model": self.profile.model, "stream": True}
+        # У OpenAI Astra и GPT-6.1+ вызывают инструменты через Responses. Остальные
+        # OpenAI-совместимые сервисы могут поддерживать только Chat Completions.
+        chatgpt = self.profile_name == "openai" or uses_completion_tokens(self.profile)
+        if chatgpt and self.profile.model.startswith(("gpt-6-astra", "gpt-6.")):
+            from assistant.llm.responses import read_response, response_params
+
+            create, read = self._client.responses.create, read_response
+            request.update(response_params(self.profile, messages, tools))
+        else:
+            create, read = self._client.chat.completions.create, self._read
+            request["messages"] = public_messages(messages)
+            if self.profile.temperature is not None:
+                request["temperature"] = self.profile.temperature
+            if self.profile.effort is not None:
+                request["reasoning_effort"] = self.profile.effort
+            if self.profile.max_tokens is not None:
+                limit = "max_completion_tokens" if uses_completion_tokens(self.profile) else "max_tokens"
+                request[limit] = self.profile.max_tokens
+            if tools:
+                request["tools"] = list(tools)
         if self.profile.extra_body:
             request["extra_body"] = self.profile.extra_body
         if timeout is not None:
             request["timeout"] = timeout
         try:
-            reply = self._read(self._chunks(request, cancel), on_text, started)
+            reply = read(self._chunks(create, request, cancel), on_text, started)
         except (LlmCancelled, LlmError):
             raise
         except openai.OpenAIError as exc:
@@ -373,11 +375,13 @@ class LlmClient:
         except openai.OpenAIError as exc:
             raise LlmError(describe_error(exc, self.profile, self._key)) from exc
 
-    def _chunks(self, request: dict[str, Any], cancel: threading.Event | None) -> Generator[Any, None, None]:
+    def _chunks(
+        self, create: Callable[..., Any], request: dict[str, Any], cancel: threading.Event | None
+    ) -> Generator[Any, None, None]:
         """Кусочки ответа: запрос выполняется в отдельном потоке."""
 
         def produce(put: Callable[[Any], None], abandoned: threading.Event) -> None:
-            stream = self._client.chat.completions.create(**request)
+            stream = create(**request)
             try:
                 for chunk in stream:
                     if abandoned.is_set():

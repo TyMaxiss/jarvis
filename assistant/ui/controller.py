@@ -483,10 +483,13 @@ class UiController:
         if self.voice is not None:
             self.voice.loop.push_to_talk()
 
-    def voice_stop(self) -> None:
-        """Кнопка «Стоп» на главной: прервать задачу нейросети, речь и прослушивание (как Ctrl+Alt+Q)."""
-        log.info("Стоп кнопкой в окне")
-        self.pipeline.stop()
+    def voice_stop(self, *, from_overlay: bool = False) -> None:
+        """Кнопка «Стоп» или шар. Шар убираем сразу, даже если на нём остался только итог."""
+        if not from_overlay or self.overlay.active or self.busy():
+            log.info("Стоп кнопкой в окне")
+            self.pipeline.stop()
+        if from_overlay:
+            self.overlay.hide_now()
 
     def busy(self) -> bool:
         """Есть что остановить: выполняется задача (в том числе из текста) или ассистент говорит."""

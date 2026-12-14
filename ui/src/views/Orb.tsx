@@ -50,14 +50,18 @@ export function Orb({ state, level, present, glass = false, snap = false, framed
         framed && 'orb-framed',
       )}
       data-mode={card.badge}
-      // Клик прячет сферу (и итог команды, который она держит), если она не ждёт «Да / Нет».
-      onClick={state.confirm ? undefined : () => void call('overlay_dismiss')}
     >
       <div className="orb-pop">
-        <div className="orb" aria-hidden="true">
+        <button
+          type="button"
+          className="orb cursor-pointer rounded-full"
+          aria-label="Остановить ассистента"
+          title="Остановить ассистента"
+          onClick={() => void call('voice_stop')}
+        >
           <span className="orb-disc" />
-          <div className="orb-bloom">
-            <div className="orb-breath">
+          <span className="orb-bloom">
+            <span className="orb-breath">
               {LAYERS.map((layer, index) => (
                 <span
                   key={index}
@@ -76,10 +80,10 @@ export function Orb({ state, level, present, glass = false, snap = false, framed
                   }
                 />
               ))}
-            </div>
-          </div>
-        </div>
-        <div className="orb-card">
+            </span>
+          </span>
+        </button>
+        <div className="orb-card" onClick={state.confirm ? undefined : () => void call('overlay_dismiss')}>
           <div className="flex items-center gap-3">
             <Badge mode={card.badge} />
             <div className="min-w-0 flex-1 truncate text-[14px] text-muted">{card.status}</div>

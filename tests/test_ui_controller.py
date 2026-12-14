@@ -26,6 +26,7 @@ from assistant.safety.policy import SafetyPolicy
 from assistant.timers import Alarms, local_now
 from assistant.ui import controller as controller_module
 from assistant.ui.activity import Activity, VoiceStatus
+from assistant.ui.api import Api
 from assistant.ui.confirm import UiConfirmer
 from assistant.ui.controller import UiController
 from assistant.ui.settings import SettingsStore
@@ -261,6 +262,44 @@ def test_overlay_page_learns_when_overlay_shows_and_hides(world: SimpleNamespace
         ({"visible": False, "glass": False}, ("overlay",)),  # следующий показ — непрозрачный
     ]
     assert world.host.calls == [("show", "overlay"), ("hide", "overlay")]
+
+
+@pytest.mark.parametrize("state", ["listening", "capturing", "holding", "recognizing", "processing"])
+def test_orb_stops_active_voice_and_hides_immediately(world: SimpleNamespace, state: str) -> None:
+    controller = world.controller
+    controller.on_voice_state(state)
+    interrupted: list[bool] = []
+    world.pipeline.on_stop.append(lambda: interrupted.append(True))
+    Api(controller, "overlay").voice_stop()
+    assert interrupted == [True] and world.pipeline._cancel.is_set()
+    assert world.bus.of("stopped") == [{}]
+    assert not controller.overlay.visible
+    # Задача и запрос подтверждения заканчиваются асинхронно.
+    controller.overlay.command_done()
+    controller.overlay.confirming(False)
+    controller.on_voice_state("idle")
+    assert world.host.calls == [("show", "overlay"), ("hide", "overlay")]
+    controller.on_voice_state("listening")
+    assert controller.overlay.visible
+
+
+def test_orb_stops_speech_even_after_voice_returns_to_idle(world: SimpleNamespace) -> None:
+    controller = world.controller
+    controller.speech = Talking()
+    controller.speech.speaking = True
+    world.pipeline.on_stop.append(lambda: setattr(controller.speech, "speaking", False))
+    voice_command(controller)
+    Api(controller, "overlay").voice_stop()
+    assert not controller.speech.speaking and not controller.overlay.visible
+    assert world.bus.of("stopped") == [{}]
+
+
+def test_orb_with_only_kept_result_does_not_send_a_spurious_stop(world: SimpleNamespace) -> None:
+    assert world.controller.save_settings({"ui": {"overlay_keep": True}})["ok"]
+    voice_command(world.controller)
+    Api(world.controller, "overlay").voice_stop()
+    assert not world.controller.overlay.visible
+    assert world.bus.of("stopped") == []
 
 
 def voice_command(controller: UiController) -> None:

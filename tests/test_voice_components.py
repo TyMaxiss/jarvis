@@ -179,6 +179,32 @@ def test_speech_queue_stop_drops_pending() -> None:
     queue.close()
 
 
+def test_stop_does_not_wait_for_slow_synthesis() -> None:
+    started, release = threading.Event(), threading.Event()
+
+    class SlowEngine(FakeEngine):
+        def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+            started.set()
+            release.wait(5)
+            return super().synthesize(text)
+
+    player = FakePlayer()
+    queue = SpeechQueue(SlowEngine(), player)
+    try:
+        queue.say("Прерванный ответ.")
+        assert started.wait(2)
+        queue.stop()
+        assert not queue.speaking and queue.wait_idle(timeout=0)
+        queue.say("Новая команда.")
+        assert queue.speaking
+        release.set()
+        assert queue.wait_idle(timeout=2)
+        assert len(player.played) == 1
+    finally:
+        release.set()
+        queue.close()
+
+
 def test_speech_queue_fallback_engine() -> None:
     fallback = FakeEngine("sapi")
     queue = SpeechQueue(FakeEngine("piper", fail=True), FakePlayer(), fallback=fallback)
@@ -1111,9 +1137,10 @@ def test_voice_confirmer_stops_listening_when_answered_by_button() -> None:
     cancel = threading.Event()
     cancel.set()
     source = FakeSource(np.concatenate([silence(300), speech(3000, 300)]))
-    confirmer = VoiceConfirmer(FakeSpeech(), source, lambda: AnswerSpotter("да"), timeout=5)
+    speaker = FakeSpeech()
+    confirmer = VoiceConfirmer(speaker, source, lambda: AnswerSpotter("да"), timeout=5)
     assert confirmer.answer("Точно?", cancel) is None
-    assert source.reads == 0 and not confirmer.listening
+    assert not speaker.said and source.reads == 0 and not confirmer.listening
 
 
 def test_block_level() -> None:

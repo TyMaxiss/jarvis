@@ -56,6 +56,11 @@ class OverlayController:
         self._lock = threading.Lock()
 
     @property
+    def active(self) -> bool:
+        """Есть голосовая команда или вопрос, а не только итог прошлой команды."""
+        return self._voice_active or self._confirming
+
+    @property
     def listening(self) -> bool:
         """Голос сейчас слушает (оверлею нужна волна уровня микрофона)."""
         return self.visible and self._voice_active
@@ -97,6 +102,8 @@ class OverlayController:
         with self._lock:
             self._holding = False
             self._stopped = True
+            # Запоздавшие command_done и confirm_done не должны показать уже закрытую сферу.
+            self._voice_active = self._confirming = False
             action = self._update()
         self._call(action)
 
@@ -120,7 +127,7 @@ class OverlayController:
 
     def _update(self) -> Callable[[], None] | None:
         """Что сделать с окном (вызывается под блокировкой, само окно трогают после неё)."""
-        if self._voice_active or self._confirming:
+        if self.active:
             self._cancel_timer()
             if not self.visible and self._enabled():
                 self.visible = True
