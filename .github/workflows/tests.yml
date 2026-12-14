@@ -140,33 +140,34 @@ jobs:
         run: |
           $app = "$env:RUNNER_TEMP\Jarvis"
           Copy-Item dist\Jarvis $app -Recurse
+          # Показываем в сводке Actions, какая проверка упала и что сообщил exe.
+          function Invoke-JarvisCheck {
+            & "$app\JarvisConsole.exe" @args | Tee-Object -Variable lines
+            if ($LASTEXITCODE) {
+              $message = ($lines | Select-Object -Last 1) -replace '(?:https?|wss?)://\S+', '[URL]'
+              "::error title=JarvisConsole ${args}::$message"
+              Get-Content "$app\logs\assistant.log" -Tail 80
+              if (Test-Path "$app\logs\silero.log") { Get-Content "$app\logs\silero.log" -Tail 80 }
+              exit $LASTEXITCODE
+            }
+          }
           # Нативные части: Vosk, Whisper, VAD, Piper, звук, .NET и WebView2, UI Automation, SAPI.
-          & "$app\JarvisConsole.exe" --self-check
-          if ($LASTEXITCODE) { Get-Content "$app\logs\assistant.log" -Tail 80; exit $LASTEXITCODE }
+          Invoke-JarvisCheck --self-check
           # Библиотеки CUDA, как при первом запуске с видеокартой: PyPI, sha256, распаковка, LoadLibrary.
-          & "$app\JarvisConsole.exe" --download-cuda
-          if ($LASTEXITCODE) { Get-Content "$app\logs\assistant.log" -Tail 80; exit $LASTEXITCODE }
+          Invoke-JarvisCheck --download-cuda
           if (-not (Test-Path "$app\cuda\cudnn_ops64_9.dll")) { throw "в папке cuda нет cuDNN" }
           if (Test-Path "$app\cuda.download") { throw "cuda.download не убрана" }
           # Модели для голоса — тем же кодом, что при первом запуске: Vosk, Piper, Whisper small.
-          & "$app\JarvisConsole.exe" --download-models
-          if ($LASTEXITCODE) { Get-Content "$app\logs\assistant.log" -Tail 80; exit $LASTEXITCODE }
+          Invoke-JarvisCheck --download-models
           foreach ($model in 'vosk-model-small-ru-0.22\am', 'piper\ru_RU-dmitri-medium.onnx.json',
                              'whisper\models--Systran--faster-whisper-small') {
             if (-not (Test-Path "$app\models\$model")) { throw "не скачалось: models\$model" }
           }
           # Голоса: Piper, edge-tts (через интернет) и Silero — PyTorch и модель скачиваются,
           # синтез идёт в отдельном процессе JarvisConsole.exe --silero-worker.
-          foreach ($voice in 'piper', 'edge') {
-            & "$app\JarvisConsole.exe" --test-voice $voice
-            if ($LASTEXITCODE) { Get-Content "$app\logs\assistant.log" -Tail 80; exit $LASTEXITCODE }
-          }
-          & "$app\JarvisConsole.exe" --download-silero
-          if ($LASTEXITCODE) {
-            Get-Content "$app\logs\assistant.log" -Tail 80
-            if (Test-Path "$app\logs\silero.log") { Get-Content "$app\logs\silero.log" -Tail 80 }
-            exit $LASTEXITCODE
-          }
+          Invoke-JarvisCheck --test-voice piper
+          Invoke-JarvisCheck --test-voice edge
+          Invoke-JarvisCheck --download-silero
           "который час`nсделай громче`n:q" | & "$app\JarvisConsole.exe" --console --text --dry-run
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Test-Path "$app\config.yaml")) { throw "config.yaml не создан рядом с exe" }
@@ -279,7 +280,7 @@ jobs:
 
   ui:
     name: Интерфейс (React) и сквозная проверка с Python
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Playwright 1.56 не поддерживает Chromium на Ubuntu 26.04.
     timeout-minutes: 20
     defaults:
       run:
