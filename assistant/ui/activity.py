@@ -94,10 +94,10 @@ class Activity:
                 "time": self._now().strftime("%H:%M"),
                 "phrase": phrase,
                 "route": route,
-                "reply": reply or self._reply,
+                "reply": reply if source == "phone" else reply or self._reply,
                 "ok": ok,
                 "ms": round(ms),
-                "source": "voice" if source == "voice" else "text",
+                "source": source if source in ("voice", "phone") else "text",
             }
             self._next_id += 1
             self._recent = [item, *self._recent][: self._limit]

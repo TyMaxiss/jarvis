@@ -21,6 +21,7 @@ import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -33,6 +34,8 @@ from assistant.journal import ActionJournal
 from assistant.logging_setup import SecretMasker
 from assistant.nlu.matcher import Matcher
 from assistant.nlu.normalize import Normalizer
+from assistant.phone import server as phone_server
+from assistant.phone.access import Access
 from assistant.pipeline import Pipeline
 from assistant.safety.confirm import StaticConfirmer
 from assistant.safety.policy import SafetyPolicy
@@ -251,6 +254,9 @@ def test_interface_with_real_python(
     pipeline.on_command_step = lambda n, total, step: activity.step(n, total, step.action, step.text, step.ok)
     host = BridgeHost()
     controller.host = host
+    loopback = SimpleNamespace(name="Wi-Fi", address="127.0.0.1", accepts=lambda peer: False)
+    monkeypatch.setattr(phone_server, "interfaces", lambda: [loopback])
+    controller.phone = phone_server.PhoneServer(Access(), lambda _: pytest.fail("Лишний клиент"), port=0)
 
     # Настоящий голосовой цикл и события оверлея. Пока пользователь нажимает кнопки, звука нет.
     class EmptyMicrophone:
@@ -289,6 +295,7 @@ def test_interface_with_real_python(
             capture_output=True, text=True, timeout=120, encoding="utf-8",
         )  # fmt: skip
     finally:
+        controller.phone.disable()
         loop.close()
         bridge.shutdown()
         bus.close()
@@ -299,6 +306,7 @@ def test_interface_with_real_python(
 
     # Главная: состояние пришло из Python.
     assert "Жду" in results["heading"] and results["llmCard"] == "DeepSeek"
+    assert results["phoneQR"] and results["phoneCancelled"] and not results["phoneInSettings"]
     assert results["go"] == "deepseek-v4.1-flash-fast"
     assert results["paid"] == "deepseek-v4.1-flash-ultra-fast"
     assert results["live"] and not results["afterStop"]

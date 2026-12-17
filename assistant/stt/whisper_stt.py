@@ -12,6 +12,7 @@ import contextlib
 import logging
 import os
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -395,6 +396,7 @@ class WhisperSTT:
         out: Any = None,
         fetch_cuda: Callable[[], None] | None = None,
     ) -> None:
+        self._inference_lock = threading.Lock()
         self._config = config
         self._download_dir = download_dir
         self._prompt = prompt or (lambda: "")
@@ -544,7 +546,8 @@ class WhisperSTT:
     def close(self) -> None:
         """Выгружает модель (память видеокарты освобождается сразу, а не при завершении процесса —
         «Перезапустить» запускает новую копию раньше)."""
-        model, self._model = self._model, None
+        with self._inference_lock:
+            model, self._model = self._model, None
         try:
             if model is not None:
                 model.model.unload_model()
@@ -574,6 +577,11 @@ class WhisperSTT:
             audio: звук фразы.
             beam_size: ширина поиска; по умолчанию — из настроек.
         """
+        # Микрофон ПК и телефон используют одну и ту же модель. Выгружать её во время запроса нельзя.
+        with self._inference_lock:
+            return self._transcribe(audio, beam_size)
+
+    def _transcribe(self, audio: np.ndarray, beam_size: int | None) -> Transcript:
         if self._model is None:
             raise RuntimeError("Модель Whisper не загружена")
         samples = audio.astype(np.float32)

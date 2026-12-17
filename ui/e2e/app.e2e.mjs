@@ -30,9 +30,31 @@ try {
   results.heading = await main.getByRole('heading', { level: 1 }).textContent()
   results.llmCard = await main.getByText('DeepSeek').first().textContent()
 
+  // Сопряжение вынесено в левое меню. При уходе со страницы код становится недействительным.
+  const sidebar = main.getByRole('navigation', { name: 'Разделы' })
+  const phone = sidebar.getByRole('button', { name: 'Телефон', exact: true })
+  await phone.click()
+  await main.getByRole('heading', { level: 1, name: 'Телефон' }).waitFor()
+  await main.getByText('Доступ выключен', { exact: true }).waitFor()
+  await main.screenshot({ path: `${shots}/e2e-phone.png` })
+  await main.getByRole('button', { name: 'Включить доступ', exact: true }).click()
+  await main.getByRole('button', { name: 'Показать QR-код', exact: true }).click()
+  const qr = main.getByRole('img', { name: 'Одноразовый QR-код для привязки телефона' })
+  await qr.waitFor()
+  results.phoneQR = await qr.evaluate((img) => img.complete && img.naturalWidth >= 200)
+  await main.screenshot({ path: `${shots}/e2e-phone-qr.png` })
+  await sidebar.getByRole('button', { name: 'Главная' }).click()
+  await main.getByText(/Доступ с телефона включён/).waitFor()
+  await main.waitForFunction(async () => !(await window.pywebview.api.phone_control('status')).seconds)
+  results.phoneCancelled = true
+  await phone.click()
+  await main.getByRole('button', { name: 'Отключить доступ' }).click()
+  await main.getByText('Доступ выключен', { exact: true }).waitFor()
+
   // Настройки: ChatGPT с ключом — проверка связи и сохранение.
   await main.getByRole('button', { name: 'Настройки' }).click()
   await main.getByRole('radio', { name: /OpenCode Go/ }).click()
+  results.phoneInSettings = await main.getByRole('button', { name: 'Включить доступ' }).count()
   results.go = await main.getByLabel('Модель', { exact: true }).inputValue()
   await main.getByRole('combobox', { name: 'Модель', exact: true }).scrollIntoViewIfNeeded()
   await main.screenshot({ path: `${shots}/e2e-go.png` })

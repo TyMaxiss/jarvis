@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+def releaseVersion = (file('../../assistant/__init__.py').text =~ /__version__ = "(\d+\.\d+\.\d+)[^"]*"/)[0][1]
+def numbers = releaseVersion.tokenize('.').collect { it.toInteger() }
+
+android {
+    namespace 'ru.tymaxiss.jarvis'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'ru.tymaxiss.jarvis'
+        minSdk 26
+        targetSdk 36
+        versionCode numbers[0] * 1000000 + numbers[1] * 1000 + numbers[2]
+        versionName releaseVersion
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+}
+
+dependencies {
+    // CaptureManager needs ContextCompat at runtime even when using a plain Activity.
+    implementation 'androidx.core:core:1.17.0'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'com.google.zxing:core:3.5.4'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+}

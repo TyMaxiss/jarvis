@@ -10,6 +10,7 @@ import type {
   KeyedEngine,
   LlmProfileInfo,
   LlmRequest,
+  PhoneStatus,
   RecentItem,
   Settings,
   SettingsPatch,
@@ -425,6 +426,10 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
     // Страница уже подписалась на события: макет оверлея начинает «говорить».
     window.setTimeout(() => void import('./mockOverlay').then((demo) => demo.startOverlayDemo(emit, new URLSearchParams(window.location.search))), 50)
   }
+  const phone: PhoneStatus = {
+    enabled: false, paired: false, active: false, connected: '', error: '', address: '', port: 47821, seconds: 0,
+    addresses: [{name: 'Wi-Fi', address: '192.168.1.10'}],
+  }
   const history = makeHistory()
   let settings = makeSettings(state)
   let meter: number | undefined
@@ -555,6 +560,21 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
     async voice_listen() {
       state.voice.state = 'listening'
       emit({ type: 'voice', payload: { state: 'listening', detail: '' } })
+    },
+    async phone_control(action, address) {
+      if (action === 'enable') {
+        phone.enabled = true
+        phone.address = address ?? ''
+      } else if (action === 'disable' || action === 'forget') {
+        phone.enabled = false
+        phone.address = ''
+        if (action === 'forget') phone.paired = false
+      } else if (action === 'qr') return { ...phone, error: 'QR-код доступен при запуске с Python' }
+      if (state.phone_enabled !== phone.enabled) {
+        state.phone_enabled = phone.enabled
+        pushState()
+      }
+      return structuredClone(phone)
     },
     async voice_live(enabled: boolean) {
       state.voice.live = enabled

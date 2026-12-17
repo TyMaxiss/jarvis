@@ -92,6 +92,18 @@ def _llm() -> str:
     return f"openai {openai.__version__}, anthropic {anthropic.__version__}"
 
 
+def _phone() -> str:
+    """Проверка cryptography, OpenSSL и qrcode в exe без сети и доступа к привязке владельца."""
+    from assistant.phone.access import Access, pairing_image
+
+    gate = Access()
+    gate.context()
+    image = pairing_image(gate.issue("192.168.1.1"))
+    if not image.startswith("data:image/png;base64,"):
+        raise ValueError("Не удалось собрать QR-код")
+    return "сертификат TLS и QR-код готовы"
+
+
 def _screenshot() -> str:
     from PIL import ImageGrab
 
@@ -110,6 +122,7 @@ CHECKS: dict[str, Callable[[], str]] = {
     "SAPI": _sapi,
     "Нейросети (SDK)": _llm,
     "Снимок экрана": _screenshot,
+    "Телефон": _phone,
 }
 
 

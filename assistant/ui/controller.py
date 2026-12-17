@@ -57,7 +57,9 @@ from assistant.updates import RELEASES_PAGE, Release, UpdateError, Updater, rele
 if TYPE_CHECKING:
     from assistant.actions.executor import ActionExecutor
     from assistant.llm.agent import Agent
+    from assistant.phone.server import PhoneServer
     from assistant.pipeline import Pipeline
+    from assistant.stt.whisper_stt import WhisperSTT
     from assistant.tts.base import SpeechQueue
 
 log = logging.getLogger(__name__)
@@ -106,6 +108,7 @@ class VoiceHandle(Protocol):
     capture: Any  # MicrophoneCapture: level
     confirmer: Any  # VoiceConfirmer или None
     wake_word: bool
+    stt: WhisperSTT | None
 
 
 def _first_error(exc: ValidationError) -> str:
@@ -201,6 +204,8 @@ class UiController:
         }
         self._update_check = threading.Lock()  # проверка при запуске и кнопка — не вместе
         self.host: WindowHost | None = None
+        self.phone: PhoneServer | None = None
+        self.prepare_phone: Callable[[], None] | None = None
         self.voice: VoiceHandle | None = None
         self.voice_loading = False  # голос ещё загружается (Whisper — несколько секунд)
         self.voice_problem = ""
@@ -262,6 +267,7 @@ class UiController:
         return {
             "name": config.general.name.capitalize(),
             "version": __version__,
+            "phone_enabled": bool(self.phone and self.phone.enabled),
             "voice": {
                 "enabled": voice is not None,
                 "state": self._voice_state if voice is not None else "off",
@@ -439,6 +445,42 @@ class UiController:
 
     # --- Голос -----------------------------------------------------------------------
 
+    def phone_control(self, action: str, address: str = "") -> dict[str, Any] | None:
+        """QR выдаём в ответ на нажатие в главном окне, не в общих событиях и настройках."""
+        phone = self.phone
+        if phone is None:
+            return None
+        try:
+            image = ""
+            if action == "enable":
+                if self.prepare_phone is not None:
+                    self.prepare_phone()
+                if not self._stopped.is_set():
+                    phone.enable(address)
+            elif action == "disable":
+                phone.disable()
+            elif action == "forget":
+                phone.disable(forget=True)
+            elif action == "qr":
+                image = phone.issue_qr()
+            elif action == "cancel":
+                phone.access.cancel()
+            elif action == "stop":
+                phone.interrupt()
+            elif action != "status":
+                raise ValueError("Неизвестное действие")
+            result = phone.status()
+            if action in ("enable", "disable", "forget"):
+                self.push_state()
+            if image:
+                result["qr"] = image
+            return result
+        except ValueError as exc:
+            return {**phone.status(), "error": str(exc)}
+        except Exception:
+            log.exception("Не удалось изменить доступ с телефона")
+            return {**phone.status(), "error": "Не удалось изменить доступ. Проверьте журнал на ПК."}
+
     def voice_progress(self, text: str, fraction: float | None = None) -> None:
         """Ход загрузки голоса (скачивание моделей и библиотек): главная показывает его под заголовком."""
         self.voice_step, self.voice_fraction = text, fraction
@@ -513,6 +555,8 @@ class UiController:
     def _stopped_by_user(self) -> None:
         """Ассистента остановили (кнопка, Ctrl+Alt+Q, «стоп»): вопросы «да/нет» снимаются, оверлей
         показывает «Остановлено»."""
+        if self.phone is not None:
+            self.phone.interrupt()
         self.confirmer.cancel_all()
         self.bus.emit("stopped", {})
         self.overlay.stopped()
@@ -823,6 +867,8 @@ class UiController:
             self.speech.volume = config.tts.volume
         if self.voice is not None and config.voice.live_timeout != previous.voice.live_timeout:
             self.voice.loop.set_live_timeout(config.voice.live_timeout)
+        if self.phone is not None and config.llm != previous.llm:
+            self.phone.interrupt()
         self._apply_llm(config.llm)
         if previous.ui.quick_chat_key != config.ui.quick_chat_key and self.on_chat_key is not None:
             self.on_chat_key(config.ui.quick_chat_key)
@@ -916,6 +962,8 @@ class UiController:
         self._apply(config)
         if key and unchanged and agent is not None:
             agent.reconfigure(config.llm)  # профиль тот же, а ключ новый — клиент нужен новый
+            if self.phone is not None:
+                self.phone.interrupt()
         return self._save_result(True, [])
 
     def llm_forget_key(self, name: str) -> dict[str, Any]:
@@ -987,6 +1035,8 @@ class UiController:
         agent = self.pipeline.agent
         if agent is not None and self.config.llm.active.api_key_env == env:
             agent.reconfigure(self.config.llm)
+            if self.phone is not None:
+                self.phone.interrupt()
 
     # --- Озвучка ---------------------------------------------------------------------
 
@@ -1060,6 +1110,8 @@ class UiController:
     def window_action(self, window: str, action: str) -> None:
         if self.host is None or window not in WINDOWS:
             return
+        if self.phone is not None and window == "main" and action in ("close", "hide", "minimize"):
+            self.phone.access.cancel()
         if window == "main" and action == "minimize":
             self.host.minimize()
         elif window == "main" and action == "maximize":
@@ -1128,6 +1180,8 @@ class UiController:
     def stop(self) -> None:
         """Останавливает фоновые потоки контроллера (окна уже закрыты)."""
         self._stopped.set()
+        if self.phone is not None:
+            self.phone.disable()
         if self.alarms is not None:
             self.alarms.stop()
 

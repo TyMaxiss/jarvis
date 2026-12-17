@@ -1,0 +1,408 @@
+"""Соединение с телефоном по настоящему TLS, без открытия порта для соседних компьютеров."""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import socket
+import ssl
+import struct
+import sys
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from assistant.config import AppConfig
+from assistant.phone import access, server
+from assistant.phone.access import Access, Interface
+from assistant.phone.server import PhoneServer, encode
+from assistant.phone.session import PhoneConfirmation, PhoneSession
+from assistant.pipeline import Pipeline
+from assistant.tts.base import RoutedSpeaker
+from tests.conftest import wait_until
+from tests.test_pipeline import build
+from tests.voice_fakes import FakeSTT, FakeVAD, blocks, silence, speech
+
+
+def test_private_subnet_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    iface = Interface("LAN", "192.168.3.15", ipaddress.IPv4Network("192.168.3.0/24"))
+    assert iface.accepts("192.168.3.32")
+    for bad in ["127.0.0.1", "192.168.3.15", "192.168.3.255", "192.168.4.1", "2001:db8::1", "8.8.8.8"]:
+        assert not iface.accepts(bad)
+    addresses = ["0.0.0.0", "127.0.0.1", "192.168.3.15", "203.0.113.1", "169.254.1.1", "172.32.0.13"]
+    adapters = {
+        str(i): [SimpleNamespace(family=socket.AF_INET, address=ip, netmask="255.255.255.0")]
+        for i, ip in enumerate(addresses)
+    }
+    monkeypatch.setattr(access.psutil, "net_if_addrs", lambda: adapters)
+    monkeypatch.setattr(
+        access.psutil, "net_if_stats", lambda: {k: SimpleNamespace(isup=True) for k in adapters}
+    )
+    assert [item.address for item in access.interfaces()] == ["192.168.3.15"]
+
+
+def test_qr_is_one_use_expires_and_replaces_previous_phone(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = Access()
+    gate.context()
+    clock = [100.0]
+    monkeypatch.setattr(access, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    expired = gate.issue("192.168.2.2").split("|")[-1]
+    clock[0] += 121
+    assert gate.seconds_left == 0 and gate.authenticate("pair", expired) is None
+    old = gate.issue("192.168.2.2").split("|")[-1]
+    new = gate.issue("192.168.2.2").split("|")[-1]
+    assert gate.authenticate("pair", old) is None
+    token = gate.authenticate("pair", new)
+    assert token and token != new and gate.authenticate("pair", new) is None
+    assert gate.authenticate("auth", token) == ""
+    assert gate.authenticate("auth", new) is None
+    assert gate.authenticate("auth", "я" * 43) is None
+    replacement = gate.issue("192.168.2.2").split("|")[-1]
+    assert gate.authenticate("pair", replacement)
+    assert gate.authenticate("auth", token) is None
+    gate.forget()
+    assert not gate.paired
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI есть только в Windows")
+def test_windows_saved_pairing_uses_dpapi(tmp_path: Path) -> None:
+    path = tmp_path / "phone.dat"
+    gate = Access(path)
+    gate.context()
+    token = gate.authenticate("pair", gate.issue("192.168.3.2").split("|")[-1])
+    assert token and path.is_file()
+    assert token.encode() not in path.read_bytes() and b"PRIVATE KEY" not in path.read_bytes()
+    restored = Access(path)
+    restored.context()
+    assert restored.fingerprint == gate.fingerprint and restored.authenticate("auth", token) == ""
+    restored.forget()
+    assert not path.exists()
+
+
+class Client:
+    def __init__(self, status: dict[str, Any], fingerprint: str) -> None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE  # как на телефоне, доверие только по отпечатку из QR
+        raw = socket.create_connection((status["address"], status["port"]), timeout=4)
+        self.sock = ctx.wrap_socket(raw)
+        assert hashlib.sha256(self.sock.getpeercert(binary_form=True)).hexdigest() == fingerprint
+        self.reader = self.sock.makefile("rb")
+        self.items: list[dict[str, Any]] = []
+
+    def send(self, kind: str, **fields: Any) -> None:
+        self.sock.sendall(encode({"type": kind, "id": 1, **fields}))
+
+    def until(self, kind: str) -> dict[str, Any]:
+        for _ in range(24):
+            header = self.reader.read(4)
+            if not header:
+                raise EOFError
+            message = json.loads(self.reader.read(struct.unpack("!I", header)[0]))
+            self.items.append(message)
+            if message["type"] == kind:
+                return message
+        raise AssertionError(self.items)
+
+    def say(self, value: int, turn: int = 1) -> None:
+        for block in blocks(np.concatenate([speech(value, 736), silence(850)])):
+            self.sock.sendall(struct.pack("!IBI", 1029, 1, turn) + block.tobytes())
+
+    def close(self) -> None:
+        self.reader.close()
+        self.sock.close()
+
+
+@pytest.fixture
+def lan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+    pc, speaker, actions = build(tmp_path)
+    local = SimpleNamespace(name="loop", address="127.0.0.1", accepts=lambda peer: peer == "127.0.0.1")
+    monkeypatch.setattr(server, "interfaces", lambda: [local])
+    stt = FakeSTT(
+        {
+            5211: "Громкость на сорок",
+            5212: "Который час?",
+            5213: "Стоп",
+            5214: "Выключи компьютер",
+            5215: "Включи режим диалога",
+        }
+    )
+    cfg = AppConfig()
+    model = SimpleNamespace(agent=None)
+    gate = Access()
+    host = PhoneServer(
+        gate,
+        lambda send: PhoneSession(
+            send, lambda: cfg, pc, RoutedSpeaker(speaker), lambda out: model.agent, stt, vad=FakeVAD()
+        ),
+        port=0,
+    )
+    assert not host.status()["enabled"]
+    with pytest.raises(ValueError):
+        host.enable("0.0.0.0")
+    host.enable(local.address)
+    clients = []
+
+    def client() -> Client:
+        entry = Client(host.status(), gate.fingerprint)
+        clients.append(entry)
+        return entry
+
+    def paired() -> Client:
+        secret = gate.issue(local.address).split("|")[-1]
+        entry = client()
+        entry.send("pair", secret=secret)
+        assert entry.until("ready")["token"]
+        return entry
+
+    try:
+        yield SimpleNamespace(
+            host=host,
+            client=client,
+            paired=paired,
+            gate=gate,
+            actions=actions,
+            desktop=speaker,
+            stt=stt,
+            pc=pc,
+            model=model,
+        )
+    finally:
+        for entry in clients:
+            entry.close()
+        host.disable()
+
+
+def test_server_denies_random_peer_replay_and_second_connection(lan: SimpleNamespace) -> None:
+    qr = lan.host.issue_qr()
+    assert qr.startswith("data:image/png;base64,") and "qr" not in lan.host.status()
+    wrong = lan.client()
+    wrong.send("auth", secret="a" * 43)
+    wrong.until("denied")
+    current = lan.paired()
+    token = current.items[0]["token"]
+    assert token not in str(lan.host.status())
+    second = lan.client()
+    second.send("auth", secret=token)
+    second.until("busy")
+    current.close()
+    assert wait_until(lambda: not lan.host.status()["connected"])
+    reconnected = lan.client()
+    reconnected.send("auth", secret=token)
+    assert not reconnected.until("ready")["token"]
+    lan.host.disable(forget=True)
+    assert not lan.host.status()["enabled"] and not lan.gate.paired
+    assert lan.gate.authenticate("auth", token) is None
+
+
+def test_once_real_tls_command_no_echo_to_desktop(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode="once")
+    phone.until("listening")
+    phone.say(5211, turn=8)  # чужая фраза
+    phone.say(5212)
+    assert phone.until("heard")["text"] == "Который час?"
+    speech = phone.until("say")
+    assert speech["text"] == "Сейчас 12:00"
+    phone.send("played", utterance=speech["utterance"])
+    assert phone.until("result")["ok"]
+    phone.until("idle")
+    phone.say(5211)
+    phone.send("ping")
+    phone.until("pong")
+    assert lan.actions == ["time"] and not lan.desktop.said
+    assert not lan.host.status()["active"]
+    assert lan.stt.beams == [None]
+
+
+def test_once_cannot_turn_into_always_listening(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode="once")
+    phone.until("listening")
+    phone.say(5215)
+    phone.until("idle")
+    assert not lan.actions
+    assert not any(m["type"] == "listening" for m in phone.items[2:])
+
+
+def test_live_barge_and_stop_keep_all_audio_on_same_connection(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode="live")
+    phone.until("listening")
+    phone.say(5211)
+    phone.until("say")  # озвучка продолжается до played
+    phone.until("listening")
+    phone.say(5212)
+    phone.until("silence")
+    assert phone.until("heard")["text"] == "Который час?"
+    phone.until("listening")
+    phone.say(5213)
+    phone.until("idle")
+    assert lan.actions == ["volume:40", "time"] and not lan.desktop.said
+    assert lan.stt.beams == [1, 1, 1]
+
+
+@pytest.mark.parametrize("how", ["yes", "no", "disconnect", "stop", "revoke"])
+def test_phone_confirmation_is_bound_to_question_and_device(lan: SimpleNamespace, how: str) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode="once")
+    phone.until("listening")
+    phone.say(5214)
+    q = phone.until("confirm")["question"]
+    phone.send("answer", question="wrong", yes=True)
+    phone.send("ping")
+    phone.until("pong")
+    assert not lan.actions
+    if how in ("yes", "no"):
+        phone.send("answer", question=q, yes=how == "yes")
+        phone.until("idle")
+    elif how == "disconnect":
+        phone.close()
+    elif how == "revoke":
+        lan.host.disable(forget=True)
+    else:
+        phone.send("stop")
+        phone.until("idle")
+    assert wait_until(lambda: not lan.pc.busy)
+    assert lan.actions == (["time"] if how == "yes" else [])
+
+
+def test_timeout_never_confirms() -> None:
+    prompt = PhoneConfirmation(lambda data: None, timeout=0.01)
+    assert not prompt.confirm("Выполнить?")
+
+
+def test_disconnect_while_recognizing_discards_late_command(lan: SimpleNamespace) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    normal = lan.stt.transcribe
+
+    def paused(*args: Any, **kwargs: Any) -> Any:
+        started.set()
+        release.wait(5)
+        return normal(*args, **kwargs)
+
+    lan.stt.transcribe = paused
+    phone = lan.paired()
+    phone.send("listen", mode="live")
+    phone.until("listening")
+    phone.say(5211)
+    assert started.wait(3)
+    phone.close()
+    assert wait_until(lambda: not lan.host.status()["connected"])
+    release.set()
+    lan.host.disable()
+    assert not lan.actions
+
+
+@pytest.mark.parametrize(
+    "packet",
+    [
+        b"\x00\x00\x00\x00",
+        struct.pack("!I", 999999),
+        encode({"type": "command", "text": "открой файл", "id": 1}),
+    ],
+)
+def test_protocol_rejects_bad_frames_and_direct_commands(lan: SimpleNamespace, packet: bytes) -> None:
+    phone = lan.paired()
+    phone.sock.sendall(packet)
+    with pytest.raises((EOFError, ConnectionError)):
+        phone.until("result")
+    assert not lan.actions
+
+
+@pytest.mark.parametrize("mode", ["once", "live"])
+@pytest.mark.parametrize("ask", [False, True])
+def test_phone_model_gets_only_requested_screen(
+    lan: SimpleNamespace, tmp_path: Path, mode: str, ask: bool
+) -> None:
+    from tests.test_agent import screen_world
+
+    world, shots = screen_world(tmp_path, vision=True)
+    lan.model.agent = world.agent
+    phrase = "Что сейчас на экране?" if ask else "Расскажи о море"
+    lan.stt.script[5250] = phrase
+    phone = lan.paired()
+    phone.send("listen", mode=mode)
+    phone.until("listening")
+    phone.say(5250)
+    assert phone.until("heard")["text"] == phrase
+    phone.until("result")
+    assert phrase in str(world.request(0))
+    assert shots.taken == int(ask)
+    assert ("data:image/jpeg" in str(world.request(1))) == ask
+    if mode == "live":
+        phone.until("listening")
+        lan.stt.script[5251] = "Что дальше?"
+        phone.say(5251)
+        phone.until("result")
+        assert "data:image/jpeg" not in str(world.request(2))
+        assert "Окно «Блокнот»" not in str(world.request(2))
+
+
+def test_stop_before_phone_enters_pipeline(lan: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    handle = Pipeline.handle_text
+
+    def delayed(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        release.wait(5)
+        return handle(*args, **kwargs)
+
+    monkeypatch.setattr(Pipeline, "handle_text", delayed)
+    phone = lan.paired()
+    phone.send("listen", mode="once")
+    phone.until("listening")
+    phone.say(5211)
+    assert entered.wait(3)
+    lan.host.interrupt()
+    release.set()
+    assert phone.until("idle")["cancelled"]
+    assert lan.actions == []
+
+
+def test_stop_while_queued_behind_desktop(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    with lan.pc._lock:
+        phone.send("listen", mode="live")
+        phone.until("listening")
+        phone.say(5211)
+        phone.until("processing")
+        lan.host.interrupt()
+    assert phone.until("idle")["cancelled"]
+    assert not lan.actions
+    phone.send("listen", mode="once", id=2)
+    phone.until("listening")
+    phone.send("stop", id=1)  # запоздалая отмена прежнего запроса
+    phone.say(5212, turn=2)
+    phone.until("idle")
+    assert lan.actions == ["time"]
+
+
+def test_network_removed_cancels_waiting_phone(lan: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode="live")
+    phone.until("listening")
+    monkeypatch.setattr(server, "interfaces", lambda: [])
+    assert wait_until(lambda: not lan.host.status()["enabled"], timeout=5)
+    assert wait_until(lambda: not lan.host.status()["connected"])
+    assert "адрес изменился" in lan.host.status()["error"]
+
+
+def test_disable_cuts_off_idle_and_unauthenticated_connections(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    stranger = lan.client()
+    lan.host.disable()
+    assert not lan.host.status()["connected"] and not lan.host.enabled
+    for entry in [phone, stranger]:
+        with pytest.raises((EOFError, ConnectionError, OSError)):
+            entry.until("pong")
+    lan.host.enable("127.0.0.1")
+    assert lan.host.enabled and lan.host.access.paired

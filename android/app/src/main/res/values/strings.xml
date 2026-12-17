@@ -1,0 +1,51 @@
+<resources>
+    <string name="first" translatable="false">1</string>
+    <string name="second" translatable="false">2</string>
+    <string name="third" translatable="false">3</string>
+    <string name="app_name">Джарвис</string>
+    <string name="connect">Подключите компьютер</string>
+    <string name="connect_sub">Подключите телефон по Wi-Fi к той же сети, что и компьютер.</string>
+    <string name="step1">В Джарвисе на ПК откройте вкладку «Телефон» в меню слева.</string>
+    <string name="step2">Выберите адрес ПК и нажмите «Включить доступ».</string>
+    <string name="step3">Нажмите «Показать QR-код» и отсканируйте его телефоном.</string>
+    <string name="scan">Сканировать QR-код</string>
+    <string name="scanner">Наведите камеру на QR-код Джарвиса</string>
+    <string name="secure">Код действует 2 минуты. Сканируйте код только со своего ПК.</string>
+    <string name="menu">Меню подключения</string>
+    <string name="speech">Озвучивать ответы</string>
+    <string name="mute">Отключить озвучку</string>
+    <string name="retry">Подключиться снова</string>
+    <string name="once">Команда</string>
+    <string name="live">Полу-Live</string>
+    <string name="you">Вы</string>
+    <string name="stop">Остановить</string>
+    <string name="start">Нажмите, чтобы говорить</string>
+    <string name="once_info">Скажите одну команду. Джарвис услышит паузу и выполнит её на ПК.</string>
+    <string name="live_info">Говорите без имени и перебивайте ответ. Для завершения скажите «стоп».</string>
+    <string name="active_info">Нажмите на сферу, чтобы остановить</string>
+    <string name="privacy">Голос распознаётся на ПК. Текст может получить облачная модель. Экран передаётся только по вашей просьбе.</string>
+    <string name="offline_voice">Ответы пока только текстом. Для озвучки установите русский офлайн-голос в настройках синтеза речи Android.</string>
+    <string name="forget">Забыть ПК</string>
+    <string name="forget_pc">Телефон удалит ключ. Чтобы отозвать доступ и на компьютере, нажмите «Отвязать» на вкладке «Телефон».</string>
+    <string name="dismiss">Отмена</string>
+    <string name="yes">Выполнить</string>
+    <string name="question">Разрешить действие на ПК?</string>
+    <string name="linked">Подключено</string>
+    <string name="connecting">Подключаюсь…</string>
+    <string name="local">Локальная сеть</string>
+    <string name="opening">Включаю микрофон…</string>
+    <string name="listen">Слушаю</string>
+    <string name="capture">Слышу вас</string>
+    <string name="recognize">Распознаю…</string>
+    <string name="working">Выполняю…</string>
+    <string name="speaking">Отвечаю</string>
+    <string name="stopping">Останавливаю…</string>
+    <string name="mic_error">Не удалось включить микрофон. Проверьте разрешение и закройте другие программы записи.</string>
+    <string name="qr_error">Это не код Джарвиса. Откройте «Телефон» на ПК и отсканируйте код ещё раз.</string>
+    <string name="store_error">Android не смог сохранить ключ. При следующем подключении понадобится новый код.</string>
+    <string name="permission">Разрешите доступ в настройках приложения</string>
+    <string name="mic_permission">Микрофон нужен для голосовых команд. Он работает только на этом экране, после нажатия на сферу.</string>
+    <string name="camera_permission">Для привязки ПК приложению нужен доступ к камере. Изображение с камеры остаётся на телефоне.</string>
+    <string name="settings">Настройки</string>
+    <string name="nothing_heard">Не расслышал. Попробуйте ещё раз.</string>
+</resources>

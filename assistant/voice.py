@@ -176,6 +176,8 @@ class VoiceSettings:
     followup_seconds: float = 5.0
     live_timeout: float = 60.0
     live_beam_size: int = 1
+    live_empty_reads: int = 10  # отключение микрофона, в интервалах по 100 мс
+    allow_live_by_voice: bool = True  # на телефоне длительная запись включается только кнопкой
     listen_timeout: float = 6.0
     push_to_talk_mode: str = "press"
     max_phrase_seconds: float = 15.0
@@ -337,15 +339,15 @@ class VoiceLoop:
         self._thread = threading.Thread(target=self.run, name="voice", daemon=True)
         self._thread.start()
 
-    def close(self) -> None:
-        """Останавливает цикл."""
+    def close(self, *, timeout: float = 5) -> None:
+        """Останавливает цикл. Сетевой сервер может не ждать окончания распознавания."""
         self._stopped.set()
         if self._live:
             self.interrupt()
             if self._on_barge is not None:
                 self._on_barge()
         if self._thread is not None:
-            self._thread.join(timeout=5)
+            self._thread.join(timeout=timeout)
 
     @property
     def alive(self) -> bool:
@@ -359,6 +361,8 @@ class VoiceLoop:
         borrowed = False
         while not self._stopped.is_set():
             try:
+                if not self._live and not stop_when_exhausted:
+                    empty_reads = 0  # паузы между сеансами — штатное поведение сетевого микрофона
                 self.handle_events()
             except Exception:
                 # Как и в feed: ошибка распознавания или задачи по горячей клавише (удержание) не
@@ -377,7 +381,7 @@ class VoiceLoop:
             block = self._source.read(timeout=0.1)
             if block is None:
                 empty_reads += 1
-                if self._live and empty_reads >= 10:
+                if self._live and empty_reads >= self._settings.live_empty_reads:
                     # Микрофон отключили. Если он появится снова, ждём явной активации.
                     self._enter_idle()
                 if stop_when_exhausted and empty_reads > 3:
@@ -471,7 +475,9 @@ class VoiceLoop:
         block = self._echo.filter(block, playing)
         event = self._segmenter.feed(block, self._vad(block))
         if event is SegmentEvent.START:
-            self._playback_text = playing.text if playing is not None else ""
+            self._playback_text = (
+                playing.text if playing is not None else getattr(self._speech, "playing_text", "")
+            )
         if self._stop_spotter is not None:
             heard = self._spot(self._stop_spotter, block, event)
             if heard is not None and self.is_stop(heard):
@@ -843,7 +849,7 @@ class VoiceLoop:
             # Во фразе было только имя (или всё сказано до него) — ждём саму команду.
             self._listen(chime=True)
             return
-        if normalized in _LIVE_START:
+        if self._settings.allow_live_by_voice and normalized in _LIVE_START:
             self._start_live()
             return
         if is_stop_phrase(normalized) or (self._live and normalized in _LIVE_END):

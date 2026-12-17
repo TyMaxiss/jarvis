@@ -9,6 +9,11 @@ __pycache__/
 config.yaml
 timers.json
 update.json
+phone.dat
+*.jks
+*.keystore
+*.p12
+*.pass
 
 # Логи и журнал действий
 logs/

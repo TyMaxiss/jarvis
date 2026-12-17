@@ -144,6 +144,12 @@ class Pipeline:
         """
         self._agent = agent
 
+    def for_phone(self, speaker: Speaker) -> Pipeline:
+        """Отдельная история и отмена. Матчер, права, журнал и очередь исполнения общие с ПК."""
+        phone = Pipeline(self._matcher, self._executor, speaker, self._window_provider)
+        phone._lock = self._lock
+        return phone
+
     def reload_commands(self, commands: list[Command]) -> None:
         """Подменяет команды матчера, когда фраза не выполняется (файлы команд изменились)."""
         with self._lock:
@@ -182,14 +188,21 @@ class Pipeline:
             self._agent.forget()
 
     def handle_text(
-        self, text: str, source: str = "local", confirmer: Confirmer | None = None, *, live: bool = False
+        self,
+        text: str,
+        source: str = "local",
+        confirmer: Confirmer | None = None,
+        *,
+        live: bool = False,
+        interrupted: threading.Event | None = None,
     ) -> PipelineResult:
         """Обрабатывает фразу: ищет команду, выполняет, произносит ответ.
 
         Args:
             text: фраза пользователя.
-            source: откуда пришла: local (текст), voice (голос).
+            source: откуда пришла фраза (local, voice или phone).
             confirmer: как подтверждать рискованные действия для этой фразы.
+            interrupted: источник уже отменил фразу до входа в конвейер.
         """
         if self.is_stop(text):
             # Без блокировки: стоп не ждёт задачу, которую останавливает.
@@ -201,7 +214,7 @@ class Pipeline:
             with self._lock:
                 # Сбрасываем до проверки счётчика, чтобы не потерять «стоп» во время матчинга.
                 self._cancel.clear()
-                if self._stops != stops:  # пока фраза ждала очереди, ассистента остановили
+                if self._stops != stops or (interrupted is not None and interrupted.is_set()):
                     log.info("«%s» не выполняю: ассистента остановили", text)
                     result = self._stopped(text)
                 else:

@@ -14,6 +14,7 @@ import {
   Mic,
   RotateCcw,
   Search,
+  Smartphone,
   SquareTerminal,
   Type,
 } from 'lucide-react'
@@ -252,6 +253,7 @@ function StatusIcon({ status }: { status: string }) {
 function SourceIcon({ source }: { source: string }) {
   const icons: Record<string, [ReactNode, string]> = {
     voice: [<Mic size={13} />, 'голосом'],
+    phone: [<Smartphone size={13} />, 'с телефона'],
     text: [<Type size={13} />, 'текстом'],
     hotkey: [<Keyboard size={13} />, 'горячей клавишей'],
     local: [<SquareTerminal size={13} />, 'в консоли'],

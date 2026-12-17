@@ -1,0 +1,100 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PhoneAction, PhoneStatus } from '../lib/types'
+
+const { call } = vi.hoisted(() => ({ call: vi.fn() }))
+vi.mock('../lib/bridge', () => ({ call }))
+
+import { PhoneBanner, PhonePage } from './Phone'
+
+let state: PhoneStatus
+const address = '192.168.0.22'
+const click = async (name: string) => {
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name })) })
+}
+const poll = async () => {
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  state = {
+    enabled: false, paired: false, active: false, connected: '', error: '', seconds: 0,
+    addresses: [{ name: 'Ethernet', address: '192.168.0.16' }, { name: 'Wi-Fi', address }],
+    address: '', port: 47821,
+  }
+  call.mockReset().mockImplementation(async (_: string, action: PhoneAction, ip?: string) => {
+    if (action === 'enable') state = { ...state, enabled: true, address: ip! }
+    if (action === 'qr') {
+      state.seconds = 120
+      return { ...state, qr: 'data:image/png;base64,abc' }
+    }
+    if (action === 'forget' || action === 'disable') state.enabled = false
+    if (action === 'forget') state.paired = false
+    if (action === 'stop') state.active = false
+    if (action === 'cancel') state.seconds = 0
+    return { ...state }
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
+
+describe('Телефон', () => {
+  it('ждёт явного включения, использует выбранную сеть и скрывает код после подключения', async () => {
+    render(<PhonePage />)
+    const choice = await screen.findByLabelText('Локальный адрес ПК')
+    expect(call.mock.calls.map((c) => c[1])).toEqual(['status'])
+    fireEvent.change(choice, { target: { value: address } })
+    await click('Включить доступ')
+    expect(call).toHaveBeenCalledWith('phone_control', 'enable', address)
+    expect(screen.queryByRole('img')).toBeNull()
+    await click('Показать QR-код')
+    await poll()
+    expect(screen.getByRole('img').getAttribute('src')).toContain('data:image/png')
+    state = { ...state, connected: '192.168.0.95', seconds: 0, paired: true, active: true }
+    await poll()
+    expect(screen.queryByRole('img')).toBeNull()
+    await click('Остановить')
+    expect(screen.getByText('Готов к командам')).toBeTruthy()
+    await click('Отвязать')
+    await click('Отмена')
+    expect(state.paired).toBe(true)
+    await click('Отвязать')
+    await click('Отозвать доступ')
+    expect(state.paired || state.enabled).toBe(false)
+  })
+
+  it('завершает показ по таймеру или при уходе с вкладки', async () => {
+    state = { ...state, enabled: true, address }
+    const page = render(<PhonePage />)
+    await screen.findByText('Показать QR-код')
+    await click('Показать QR-код')
+    state.seconds = 0
+    await poll()
+    expect(screen.queryByRole('img')).toBeNull()
+    await click('Показать QR-код')
+    page.unmount()
+    expect(call).toHaveBeenLastCalledWith('phone_control', 'cancel')
+  })
+
+  it('не включает доступ без локальной сети', async () => {
+    state.addresses = []
+    render(<PhonePage />)
+    const button = await screen.findByRole('button', { name: 'Включить доступ' })
+    expect(button.hasAttribute('disabled')).toBe(true)
+    expect(screen.getByText(/Не вижу локальной сети/)).toBeTruthy()
+  })
+
+  it('быстрая остановка на главной не удаляет привязку', async () => {
+    state = { ...state, enabled: true, paired: true, active: true, connected: '192.168.0.95' }
+    render(<PhoneBanner />)
+    await screen.findByText(/голосовой сеанс/)
+    await click('Остановить')
+    await click('Отключить доступ')
+    expect(state.active || state.enabled).toBe(false)
+    expect(state.paired).toBe(true)
+  })
+})

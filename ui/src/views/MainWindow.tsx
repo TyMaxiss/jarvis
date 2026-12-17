@@ -12,6 +12,7 @@ import type { CommandForm } from '../lib/types'
 import { CommandsPage } from '../pages/Commands'
 import { HistoryPage } from '../pages/History'
 import { Home } from '../pages/Home'
+import { PhonePage } from '../pages/Phone'
 import { SettingsPage } from '../pages/Settings'
 
 export function MainWindow() {
@@ -35,6 +36,8 @@ export function MainWindow() {
           <ConfirmBanner />
           {!state ? null : page === 'home' ? (
             <Home state={state} onOpenSettings={() => setPage('settings')} />
+          ) : page === 'phone' ? (
+            <PhonePage />
           ) : page === 'settings' ? (
             <SettingsPage updates={state.update} />
           ) : page === 'history' ? (

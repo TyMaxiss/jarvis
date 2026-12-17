@@ -844,6 +844,11 @@ def run_ui(
     ещё попытки (VOICE_RETRIES_AFTER_UPDATE).
     """
     from assistant.actions.volume import VolumeController
+    from assistant.phone.access import Access
+    from assistant.phone.server import PhoneServer, Send
+    from assistant.phone.session import PhoneSession
+    from assistant.stt.whisper_stt import WhisperSTT
+    from assistant.tts.base import RoutedSpeaker
     from assistant.ui.activity import Activity, UiSpeaker, VoiceStatus
     from assistant.ui.app import UiApp
     from assistant.ui.confirm import UiConfirmer
@@ -858,7 +863,7 @@ def run_ui(
     voice_wanted = config.voice.enabled and not args.text
     speech = create_speech(config, log_writer) if voice_wanted else None
     ui_speaker = UiSpeaker(activity)
-    speaker: Speaker = TeeSpeaker(ui_speaker, speech) if speech else ui_speaker
+    speaker = RoutedSpeaker(TeeSpeaker(ui_speaker, speech) if speech else ui_speaker)
     confirmer = UiConfirmer(bus, timeout=30)
     core = build_core(config, speaker, confirmer.for_source("text"), masker, dry_run, debug)
     if speech is not None:
@@ -894,6 +899,47 @@ def run_ui(
             config.resolve(UPDATE_FILE), log_file=config.resolve(config.logging.dir) / UPDATE_LOG
         ),
     )
+    # Компьютер может быть вообще без микрофона. В таком случае по явному включению
+    # телефона загружаем Whisper отдельно, без открытия устройства PortAudio.
+    phone_stt: WhisperSTT | None = None
+    load_lock = threading.Lock()
+
+    def prepare_phone() -> None:
+        nonlocal phone_stt
+        with load_lock:
+            if controller.voice is not None and controller.voice.stt is not None:
+                return
+            if controller.voice_loading:
+                raise ValueError("Дождитесь загрузки голоса на ПК")
+            if phone_stt is None:
+                model = WhisperSTT(
+                    config.stt, config.resolve(config.stt.download_dir),
+                    whisper_prompt(config, core.store, core.index),
+                    out=log_writer, fetch_cuda=cuda_fetcher(log_writer),
+                )
+                try:
+                    model.load()
+                except Exception as exc:
+                    raise ValueError(model.failure(exc)) from exc
+                phone_stt = model
+
+    def phone_session(send: Send) -> PhoneSession:
+        def phone_agent(output: Speaker) -> Agent | None:
+            cfg = controller.config
+            if not cfg.llm.enabled:
+                return None
+            return make_agent(cfg.llm, core.executor, output, cfg.general.name, core.screen)
+
+        recognizer = controller.voice.stt if controller.voice else phone_stt
+        if recognizer is None:
+            raise RuntimeError("Распознавание речи ещё не готово")
+        return PhoneSession(
+            send, lambda: controller.config, core.pipeline, speaker, phone_agent, recognizer,
+            on_result=lambda result: activity.finish(result, "phone"),
+        )
+
+    controller.phone = PhoneServer(Access(config.resolve("phone.dat")), phone_session)
+    controller.prepare_phone = prepare_phone
     controller.startup_issues = [str(issue) for issue in core.loaded.issues]
     confirmer.on_change = controller.overlay.confirming
     status = VoiceStatus(
@@ -945,6 +991,9 @@ def run_ui(
     try:
         app.run()
     finally:
+        controller.phone.disable()
+        if phone_stt is not None:
+            phone_stt.close()
         if controller.voice is not None:
             controller.voice.close()
         if speech is not None:

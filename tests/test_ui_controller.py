@@ -112,6 +112,7 @@ def test_state_matches_interface(world: SimpleNamespace) -> None:
     assert set(state) == {
         "name",
         "version",
+        "phone_enabled",
         "voice",
         "busy",
         "llm",
@@ -1015,3 +1016,30 @@ def test_live_session_is_explicit_and_overlay_and_button_stop_it(world: SimpleNa
         stop()
         assert not voice.loop.live
     assert len(world.bus.of("stopped")) == 3
+
+
+def test_pairing_only_in_main_window(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    from assistant.phone import server
+    from assistant.phone.access import Access
+
+    loopback = SimpleNamespace(name="LAN", address="127.0.0.1", accepts=lambda peer: False)
+    monkeypatch.setattr(server, "interfaces", lambda: [loopback])
+    controller = world.controller
+    controller.phone = server.PhoneServer(Access(), lambda _: pytest.fail("Лишний клиент"), port=0)
+    main = Api(controller, "main")
+    try:
+        assert not controller.state()["phone_enabled"]
+        for view in ["overlay", "chat"]:
+            assert Api(controller, view).phone_control("enable", loopback.address) is None
+            assert not controller.phone.enabled
+        assert main.phone_control("enable", loopback.address)["enabled"]
+        assert main.phone_control("qr")["qr"].startswith("data:image/png;base64,")
+        assert "qr" not in main.phone_control("status")
+        assert "data:image" not in json.dumps(controller.state())
+        assert controller.phone.access.seconds_left > 0
+        controller.window_action("main", "hide")
+        assert controller.phone.access.seconds_left == 0
+        assert controller.state()["phone_enabled"]
+    finally:
+        controller.stop()
+    assert not controller.phone.enabled

@@ -13,7 +13,9 @@ import queue
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -36,6 +38,24 @@ class Speaker(Protocol):
     def say(self, text: str) -> None:
         """Произносит текст; не должен надолго блокировать вызывающий поток."""
         ...
+
+
+class RoutedSpeaker:
+    """Действие say в пользовательской команде отвечает там, откуда пришла команда."""
+
+    def __init__(self, desktop: Speaker) -> None:
+        self._speaker = ContextVar("speaker", default=desktop)
+
+    def say(self, text: str) -> None:
+        self._speaker.get().say(text)
+
+    @contextmanager
+    def reply_to(self, speaker: Speaker) -> Iterator[None]:
+        token = self._speaker.set(speaker)
+        try:
+            yield
+        finally:
+            self._speaker.reset(token)
 
 
 class TTSEngine(Protocol):

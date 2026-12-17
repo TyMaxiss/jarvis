@@ -775,3 +775,28 @@ def test_live_two_turns_with_barge_in(reference_piper: PiperTTS, vosk_model: obj
     loop.run(stop_when_exhausted=True)
     log.warning("Полу-Live без повторения имени: %s", heard)
     assert len(heard) == 2 and speaker.stops and loop.live
+
+
+def test_android_audio_on_pc(tmp_path: Path, reference_piper: PiperTTS, stt: WhisperSTT) -> None:
+    """Реальный PCM с телефона через VAD, общий Whisper и локальную команду, без микрофона ПК."""
+    from assistant.phone.session import PhoneSession
+    from assistant.tts.base import RoutedSpeaker
+    from tests.conftest import wait_until
+    from tests.test_pipeline import build
+    from tests.voice_fakes import blocks
+
+    pc, speaker, actions = build(tmp_path)
+    messages: list[dict[str, Any]] = []
+    audio = np.concatenate([gap(0.55), say(reference_piper, "Который час?"), gap(1.2)])
+    phone = PhoneSession(messages.append, lambda: CONFIG, pc, RoutedSpeaker(speaker), lambda _: None, stt)
+    try:
+        phone.control({"type": "listen", "mode": "once", "id": 1})
+        assert wait_until(lambda: any(m["type"] == "listening" for m in messages))
+        for frame in blocks(audio):
+            phone.audio(1, frame.astype("<i2", copy=False).tobytes())
+        assert wait_until(lambda: any(m["type"] == "idle" for m in messages), timeout=40), messages
+        assert any(m["type"] == "heard" and m["text"] for m in messages)
+        assert any(m["type"] == "say" and m["text"] == "Сейчас 12:00" for m in messages), messages
+        assert actions == ["time"] and not speaker.said
+    finally:
+        phone.close()

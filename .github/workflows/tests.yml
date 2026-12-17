@@ -337,13 +337,40 @@ jobs:
           JARVIS_UI_E2E: "1"
         run: uv run pytest -v -rs ../tests/test_ui_e2e.py
 
+  android:
+    name: Android / APK, тесты и lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Проверка Gradle Wrapper
+        run: echo '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c
+      - name: Сборка без закрытого ключа
+        run: ./gradlew --no-daemon --console=plain testDebugUnitTest lintRelease assembleRelease assembleDebugAndroidTest
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        with:
+          name: Jarvis-Android
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
   release:
     # Релиз — когда в assistant/__init__.py версия без .dev, которой ещё нет на GitHub.
     # По нему программа узнаёт о новой версии (assistant/updates.py).
     name: Релиз на GitHub
-    needs: [windows, exe, ui]
+    needs: [windows, exe, ui, android]
     if: github.event_name == 'push' && github.ref_type == 'branch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write  # создать релиз
@@ -361,8 +388,18 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [[ -z "$version" || "$version" == *dev* ]]; then
             echo "Версия «$version» в разработке — релиза нет"
-          elif gh release view "v$version" > /dev/null 2>&1; then
-            echo "Релиз v$version уже есть"
+          elif gh release view "v$version" --json isDraft,apiUrl,targetCommitish > existing.json 2>/dev/null; then
+            # Только подготовленный для этой ветки черновик с подписанным APK.
+            if jq -e --slurpfile plan android/release.json --arg version "$version" --arg branch "$GITHUB_REF_NAME" \
+              '.isDraft and .targetCommitish == $branch and .apiUrl == $plan[0].draft and $version == $plan[0].version' existing.json; then
+              echo "android=true" >> "$GITHUB_OUTPUT"
+              echo "release=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Релиз или другой черновик v$version уже есть"
+            fi
+          elif [[ "$(jq -r .version android/release.json)" == "$version" ]]; then
+            echo "::error::Не найден черновик для подготовленного APK"
+            exit 1
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
@@ -371,6 +408,7 @@ jobs:
         if: steps.version.outputs.release == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          WITH_ANDROID: ${{ steps.version.outputs.android }}
         run: |
           for name in Jarvis-Setup Jarvis-win-x64; do
             gh run download "$GITHUB_RUN_ID" --name "$name" --dir "artifacts/$name"
@@ -380,7 +418,13 @@ jobs:
           archive="Jarvis-$VERSION-win-x64.zip"
           cp "artifacts/Jarvis-Setup/$setup" release/
           (cd artifacts/Jarvis-win-x64 && zip -qr9 "../../release/$archive" Jarvis)
-          (cd release && sha256sum "$setup" "$archive" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          files=("$setup" "$archive")
+          if [[ "$WITH_ANDROID" == true ]]; then
+            gh run download "$GITHUB_RUN_ID" --name Jarvis-Android --dir artifacts/Jarvis-Android
+            python3 android/release.py verify "$VERSION"
+            files+=("Jarvis-Android-$VERSION.apk")
+          fi
+          (cd release && sha256sum "${files[@]}" > SHA256SUMS.txt && cat SHA256SUMS.txt)
           # Описание релиза — раздел этой версии из CHANGELOG.md.
           python3 - "$VERSION" > notes.md <<'EOF'
           import re
@@ -391,4 +435,9 @@ jobs:
           section = re.search(rf"^## {re.escape(version)}\b[^\n]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
           print(section[1].strip() if section else f"Джарвис {version}")
           EOF
-          gh release create "v$VERSION" release/* --target "$GITHUB_SHA" --title "Джарвис $VERSION" --notes-file notes.md
+          if [[ "$WITH_ANDROID" == true ]]; then
+            gh release upload "v$VERSION" release/*
+            gh release edit "v$VERSION" --target "$GITHUB_SHA" --notes-file notes.md --draft=false --latest
+          else
+            gh release create "v$VERSION" release/* --target "$GITHUB_SHA" --title "Джарвис $VERSION" --notes-file notes.md
+          fi

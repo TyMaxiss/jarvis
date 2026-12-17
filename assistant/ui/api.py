@@ -104,6 +104,12 @@ class Api:
         self._controller.update_open_page()
 
     @_logged
+    def phone_control(self, action: str, address: str = "") -> dict[str, Any] | None:
+        if self._window != "main":
+            return None
+        return self._controller.phone_control(action, address)
+
+    @_logged
     def voice_pause(self, paused: bool) -> dict[str, Any]:
         return self._controller.voice_pause(bool(paused))
 

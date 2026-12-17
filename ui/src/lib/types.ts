@@ -20,7 +20,7 @@ export interface RecentItem {
   reply: string
   ok: boolean
   ms: number
-  source: 'voice' | 'text'
+  source: 'voice' | 'text' | 'phone'
 }
 
 export interface HistoryAction {
@@ -205,7 +205,22 @@ export interface UpdateState {
   error: string
 }
 
+export type PhoneAction = 'status' | 'enable' | 'disable' | 'qr' | 'cancel' | 'stop' | 'forget'
+export interface PhoneStatus {
+  enabled: boolean
+  addresses: Array<{ name: string; address: string }>
+  address: string
+  port: number
+  paired: boolean
+  connected: string
+  active: boolean
+  seconds: number
+  error: string
+  qr?: string
+}
+
 export interface AppState {
+  phone_enabled?: boolean
   name: string
   version: string
   voice: {
@@ -410,6 +425,7 @@ export interface AssistantApi {
   open_tts_key_page(engine: KeyedEngine): Promise<void>
   voice_pause(paused: boolean): Promise<AppState>
   voice_listen(): Promise<void>
+  phone_control(action: PhoneAction, address?: string): Promise<PhoneStatus | null>
   voice_live(enabled: boolean): Promise<void>
   voice_stop(): Promise<void> // остановить задачу, речь и прослушивание (как Ctrl+Alt+Q)
   send_text(text: string): Promise<void>
