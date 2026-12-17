@@ -9,7 +9,8 @@
 
 Время в цикле считается по полученному звуку (блоки по 32 мс), а не по часам —
 с живым микрофоном это одно и то же, а тесты на записях становятся детерминированными.
-Пока ассистент говорит, имя и команды не слушаются (полудуплекс). Короткий сигнал
+В обычном режиме во время озвучки слышен только «стоп». В режиме диалога (Live) новая
+фраза прерывает ответ, а сама продолжается с первого звука. Короткий сигнал
 «слушаю» — исключение: команду часто начинают говорить, не дождавшись его конца.
 
 «Стоп» / «отмена» (STOP_PHRASES, можно с именем) останавливают ассистента в любом состоянии:
@@ -35,13 +36,14 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Protocol
 
 import numpy as np
 
 from assistant.audio.capture import BLOCK_MS, BLOCK_SIZE, SAMPLE_RATE, AudioSource
+from assistant.audio.echo import EchoGuard
 from assistant.audio.vad import SegmentEvent, SpeechSegmenter
 from assistant.audio.wakeword import SpotResult
 from assistant.nlu.names import skeleton
@@ -54,6 +56,33 @@ log = logging.getLogger(__name__)
 
 # После окончания речи ассистента ещё немного не слушаем: эхо и реверберация.
 _ECHO_GUARD_MS = 300
+# В Live пауза короче, обычное прослушивание и подтверждения от этого не меняются.
+_LIVE_PAUSE_MS = 420
+_LIVE_START = frozenset(
+    {
+        "включи режим диалога",
+        "начни диалог",
+        "включи диалог",
+        "включи лайв",
+        "включи live",
+        "включи режим лайв",
+        "включи режим live",
+        "включи полулайв",
+        "включи полу лайв",
+    }
+)
+_LIVE_END = frozenset(
+    {
+        "выключи режим диалога",
+        "заверши диалог",
+        "закончи диалог",
+        "выключи диалог",
+        "выключи лайв",
+        "выключи live",
+        "выключи полулайв",
+        "выключи полу лайв",
+    }
+)
 # Сколько звука до имени (по времени слова у Vosk) всё же отдать Whisper: Vosk отмечает начало
 # слова с точностью ~0,1 с, а обрезанное начало имени Whisper не узнал бы.
 _NAME_LEAD_S = 0.4
@@ -127,7 +156,7 @@ class Dictator(Protocol):
 
 
 class Transcriber(Protocol):
-    def transcribe(self, audio: np.ndarray) -> Transcript: ...
+    def transcribe(self, audio: np.ndarray, beam_size: int | None = None) -> Transcript: ...
 
 
 class VAD(Protocol):
@@ -145,6 +174,8 @@ class VoiceSettings:
     stop_confidence: float = 0.8  # минимальная уверенность Vosk в «стоп» / «отмена»
     verify_wake_word: bool = True  # имя должно быть и в тексте от Whisper
     followup_seconds: float = 5.0
+    live_timeout: float = 60.0
+    live_beam_size: int = 1
     listen_timeout: float = 6.0
     push_to_talk_mode: str = "press"
     max_phrase_seconds: float = 15.0
@@ -174,6 +205,8 @@ class VoiceLoop:
             приманок STOP_SOUNDALIKES; None — голосом не прерывается ничего, фраза
             выполняется в потоке цикла.
         on_stop: что ещё сделать по «стоп», кроме остановки речи (прервать задачу).
+        on_live_start: отделить новый разговор от контекста прошлой сессии.
+        on_barge: отмена текущей задачи при новой реплике в диалоге, без выхода из режима.
         busy: конвейер выполняет задачу не из голоса (текст, горячая клавиша команды) —
             тогда цикл в покое слушает только «стоп».
         dictation: слова фразы по ходу речи для оверлея (сообщаются как partial); None — без них.
@@ -198,10 +231,20 @@ class VoiceLoop:
         on_stop: Callable[[], None] | None = None,
         busy: Callable[[], bool] | None = None,
         dictation: Dictator | None = None,
+        on_barge: Callable[[], None] | None = None,
+        on_live_start: Callable[[], None] | None = None,
     ) -> None:
         self._source = source
         self._vad = vad
-        self._segmenter = segmenter
+        self._segmenter = self._normal_segmenter = segmenter
+        self._live_segmenter = SpeechSegmenter(
+            replace(segmenter.settings, min_silence_ms=min(_LIVE_PAUSE_MS, segmenter.settings.min_silence_ms))
+        )
+        self._live = False
+        self._echo = EchoGuard()
+        self._playback_text = ""
+        self._on_barge = on_barge
+        self._on_live_start = on_live_start
         self._spotter = spotter
         self._stt = stt
         self._handle_text = handle_text
@@ -240,6 +283,20 @@ class VoiceLoop:
 
     # --- Управление (вызывается из потоков горячих клавиш) ---------------------------
 
+    @property
+    def live(self) -> bool:
+        """Сейчас можно говорить без имени и перебивать ответы."""
+        return self._live
+
+    def set_live_timeout(self, seconds: int) -> None:
+        """Новый предел тишины вступает в силу без перезапуска микрофона."""
+        self._settings = replace(self._settings, live_timeout=seconds)
+        self._events.put("live_timeout")
+
+    def start_live(self) -> None:
+        """Начать разговор. Включение действует только до «стоп», паузы или тишины."""
+        self._events.put("live")
+
     def push_to_talk(self) -> None:
         """Нажата клавиша push-to-talk (режим «нажал и говоришь»)."""
         self._events.put("ptt")
@@ -261,6 +318,11 @@ class VoiceLoop:
 
     def set_paused(self, paused: bool) -> None:
         """Пауза: микрофон не слушается — ни имя, ни горячая клавиша (трей, интерфейс)."""
+        if paused and self._live:
+            self._stop_requested.set()
+            if self._on_stop is not None:
+                self._on_stop()
+            self._speech.stop()
         self._events.put("pause" if paused else "resume")
 
     @property
@@ -278,6 +340,10 @@ class VoiceLoop:
     def close(self) -> None:
         """Останавливает цикл."""
         self._stopped.set()
+        if self._live:
+            self.interrupt()
+            if self._on_barge is not None:
+                self._on_barge()
         if self._thread is not None:
             self._thread.join(timeout=5)
 
@@ -311,6 +377,9 @@ class VoiceLoop:
             block = self._source.read(timeout=0.1)
             if block is None:
                 empty_reads += 1
+                if self._live and empty_reads >= 10:
+                    # Микрофон отключили. Если он появится снова, ждём явной активации.
+                    self._enter_idle()
                 if stop_when_exhausted and empty_reads > 3:
                     return
                 continue
@@ -327,6 +396,10 @@ class VoiceLoop:
         """Обрабатывает один блок звука (32 мс)."""
         self._clock_ms += BLOCK_MS
         speaking = self._speech.speaking and self._clock_ms > self._chime_until_ms
+        if self._live and self.state is not VoiceState.HOLDING:
+            if not self._stop_requested.is_set():
+                self._live_block(block, speaking, working=False)
+            return
         if speaking or (self.state is VoiceState.IDLE and self._busy is not None and self._busy()):
             if not self._stop_only:
                 self._stop_only = True
@@ -357,11 +430,7 @@ class VoiceLoop:
             self._idle_block(block, event)
         elif self.state is VoiceState.LISTENING:
             if event is SegmentEvent.START:
-                self._set_state(VoiceState.CAPTURING)
-                # Начало фразы (с запасом до неё) уже в сегментаторе — слова считаются и по нему.
-                audio = self._segmenter.current_audio()
-                for start in range(0, len(audio) - BLOCK_SIZE + 1, BLOCK_SIZE):
-                    self._dictate(audio[start : start + BLOCK_SIZE])
+                self._begin_capture()
             elif self._clock_ms >= self._deadline_ms and not self._segmenter.in_speech:
                 self._enter_idle()
         elif self.state is VoiceState.CAPTURING:
@@ -374,6 +443,61 @@ class VoiceLoop:
                 self._dictate(block)
 
     # --- Состояния ------------------------------------------------------------------
+
+    def _begin_capture(self) -> None:
+        self._set_state(VoiceState.CAPTURING)
+        # Начало фразы (с запасом до неё) уже в сегментаторе — слова считаются и по нему.
+        audio = self._segmenter.current_audio()
+        for start in range(0, len(audio) - BLOCK_SIZE + 1, BLOCK_SIZE):
+            self._dictate(audio[start : start + BLOCK_SIZE])
+
+    def _start_live(self) -> None:
+        if not self._live and self._on_live_start is not None:
+            self._on_live_start()
+        self._source.flush()
+        self._stop_only = False
+        self._segmenter = self._live_segmenter
+        self._live = True
+        self._report("live", "on")
+        self._listen(chime=True)
+
+    def _live_block(self, block: np.ndarray, speaking: bool, *, working: bool) -> bool:
+        """Один и тот же буфер во время запроса, воспроизведения и ожидания.
+
+        True — прервали задачу. Пока её поток выходит, продолжение сохраняет очередь микрофона.
+        Смену состояния и показ первых слов откладываем до результата прерванной задачи.
+        """
+        playing = getattr(self._speech, "playback", None)
+        block = self._echo.filter(block, playing)
+        event = self._segmenter.feed(block, self._vad(block))
+        if event is SegmentEvent.START:
+            self._playback_text = playing.text if playing is not None else ""
+        if self._stop_spotter is not None:
+            heard = self._spot(self._stop_spotter, block, event)
+            if heard is not None and self.is_stop(heard):
+                self._stop_heard(heard.text)
+                self._enter_idle()
+                return True
+        if speaking:
+            self._deadline_ms = self._clock_ms + self._listen_window_ms
+        if self._segmenter.in_speech:
+            if self.state is VoiceState.CAPTURING:
+                self._dictate(block)
+            elif self._segmenter.speech_ms >= self._segmenter.settings.min_speech_ms:
+                # Один шумовой всплеск не прерывает ответ. Сохраняем и первые ~200 мс речи.
+                if working and self._on_barge is not None:
+                    self._on_barge()
+                if working or speaking:
+                    self._speech.stop()
+                if working:
+                    return True
+                self._begin_capture()
+        elif not working:
+            if event is SegmentEvent.END:
+                self._process(self._segmenter.segment_audio, "listen")
+            elif self._clock_ms >= self._deadline_ms:
+                self._enter_idle()
+        return False
 
     def _idle_block(self, block: np.ndarray, event: SegmentEvent) -> None:
         """Ожидание имени: Vosk получает только звук, в котором есть речь.
@@ -529,6 +653,13 @@ class VoiceLoop:
         return any(fuzz.ratio(word_skeleton, name) >= 80 for name in self._wake_skeletons)
 
     def _enter_idle(self) -> None:
+        if self._live:
+            self._live = False
+            self._live_segmenter.reset()
+            self._segmenter = self._normal_segmenter
+            self._echo = EchoGuard()
+            self._playback_text = ""
+            self._report("live", "off")
         self._hold_buffer = []
         self._reset_audio_state()
         self._set_state(VoiceState.IDLE)
@@ -538,6 +669,8 @@ class VoiceLoop:
 
         Если ассистент сейчас говорит (ответ или сигнал), окно отсчитывается от конца речи.
         """
+        if self._live:
+            seconds = self._settings.live_timeout
         self._listen_window_ms = int(
             (seconds if seconds is not None else self._settings.listen_timeout) * 1000
         )
@@ -618,6 +751,13 @@ class VoiceLoop:
                     self._enter_idle()
             elif self._paused:
                 continue  # на паузе горячие клавиши не активируют прослушивание
+            elif event == "live_timeout" and self._live:
+                new_ms = int(self._settings.live_timeout * 1000)
+                self._deadline_ms += new_ms - self._listen_window_ms
+                self._listen_window_ms = new_ms
+            elif event == "live" and self.state in (VoiceState.IDLE, VoiceState.LISTENING):
+                if not self._live and not self._speech.speaking and not (self._busy and self._busy()):
+                    self._start_live()
             elif event == "ptt" and self.state in (VoiceState.IDLE, VoiceState.LISTENING):
                 self._speech.stop()
                 self._source.flush()
@@ -637,6 +777,7 @@ class VoiceLoop:
         if paused == self._paused:
             return
         self._paused = paused
+        self._stop_requested.clear()
         log.info("Прослушивание %s", "на паузе" if paused else "продолжено")
         self._enter_idle()
         if paused:
@@ -662,7 +803,10 @@ class VoiceLoop:
             self._enter_idle()
             return
         pause_ms = 0 if origin == "hold" else self._segmenter.settings.min_silence_ms
-        transcript = self._stt.transcribe(audio)
+        if self._live:
+            transcript = self._stt.transcribe(audio, beam_size=self._settings.live_beam_size)
+        else:
+            transcript = self._stt.transcribe(audio)
         log.info(
             "Конец речи → текст: %.0f мс (пауза %d мс + распознавание %.0f мс, звук %.1f с): «%s»",
             pause_ms + transcript.duration_ms, pause_ms, transcript.duration_ms, len(audio) / 16_000,
@@ -674,10 +818,15 @@ class VoiceLoop:
             log.info("Остановлено во время распознавания — «%s» не выполняю", transcript.text)
             self._enter_idle()
             return
-        if not transcript.text:
-            self._enter_idle()
-            return
         text = transcript.text
+        if not text or (self._live and self._is_echo(text)):
+            if self._live:
+                # Шум и эхо не продлевают разговор.
+                self._reset_audio_state()
+                self._set_state(VoiceState.LISTENING)
+            else:
+                self._enter_idle()
+            return
         if origin == "wake":
             if self._settings.verify_wake_word and not self.mentions_name(text):
                 # Vosk «услышал» имя, а Whisper его не слышит — скорее всего, ложное срабатывание.
@@ -694,7 +843,10 @@ class VoiceLoop:
             # Во фразе было только имя (или всё сказано до него) — ждём саму команду.
             self._listen(chime=True)
             return
-        if is_stop_phrase(normalized):
+        if normalized in _LIVE_START:
+            self._start_live()
+            return
+        if is_stop_phrase(normalized) or (self._live and normalized in _LIVE_END):
             # «Стоп» вместо команды: остановить ассистента, а не искать команду.
             self._stop_heard(text)
             self._enter_idle()
@@ -714,20 +866,33 @@ class VoiceLoop:
             self._status.voice_result(result)
         self._after_response(followup=not stopped and getattr(result, "handled", True))
 
+    def _is_echo(self, text: str) -> bool:
+        """Второй барьер на случай, когда микрофон сильно исказил воспроизводимую речь."""
+        if not self._playback_text:
+            return False
+        clean = basic_clean(text)
+        if not clean or is_stop_phrase(clean):
+            return False
+        spoken = basic_clean(self._playback_text)
+        return clean == spoken or (" " in clean and f" {clean} " in f" {spoken} ")
+
     def _run_task(self, text: str) -> tuple[Any, bool]:
         """Выполняет фразу; если задан stop_spotter, тем временем слушает «стоп».
 
         Returns:
             Результат конвейера и то, прервал ли пользователь задачу голосом.
         """
-        if self._stop_spotter is None:
+        if self._stop_requested.is_set():
+            return None, True
+        if self._stop_spotter is None and not self._live:
             return self._handle_text(text, self._confirmer), False
         outcome: list[Any] = []
         failure: list[BaseException] = []
 
         def work() -> None:
             try:
-                outcome.append(self._handle_text(text, self._confirmer))
+                if not self._stop_requested.is_set():
+                    outcome.append(self._handle_text(text, self._confirmer))
             except BaseException as exc:  # ошибку разбирает голосовой цикл, как без отдельного потока
                 failure.append(exc)
 
@@ -746,7 +911,7 @@ class VoiceLoop:
         stopped = False
         self._reset_audio_state()
         while worker.is_alive() and not self._stopped.is_set():
-            if stopped:
+            if stopped or self._stop_requested.is_set():
                 worker.join(timeout=0.1)  # задача прервана — ждём, пока она это заметит
             elif self._mic_borrowed():
                 self._reset_audio_state()  # после подтверждения — с чистого листа
@@ -754,7 +919,10 @@ class VoiceLoop:
             elif (block := self._source.read(timeout=0.1)) is not None:
                 self._clock_ms += BLOCK_MS
                 # Нейросеть говорит ответ по предложениям, пока задача ещё идёт.
-                stopped = self._stop_block(block, over_speech=self._speech.speaking)
+                if self._live:
+                    stopped = self._live_block(block, self._speech.speaking, working=True)
+                else:
+                    stopped = self._stop_block(block, over_speech=self._speech.speaking)
             else:
                 worker.join(timeout=0.01)
         return stopped
@@ -769,6 +937,16 @@ class VoiceLoop:
         Если фраза не обработана («Не знаю такой команды»), продолжения не ждём:
         иначе разговор рядом или эхо ответа получали бы ответ за ответом.
         """
+        if self._live and not self._stop_requested.is_set() and not self._stopped.is_set():
+            if self._segmenter.speech_ms >= self._segmenter.settings.min_speech_ms:
+                self._speech.stop()  # запоздалый результат прерванной команды
+                self._begin_capture()
+            else:
+                # Новая реплика могла начаться в конце запроса. Даже если VAD ещё молчит,
+                # сохраняем запас звука перед началом речи, чтобы не потерять первый слог.
+                self._deadline_ms = self._clock_ms + self._listen_window_ms
+                self._set_state(VoiceState.LISTENING)
+            return
         self._source.flush()
         if followup and not self._stop_requested.is_set() and self._settings.followup_seconds > 0:
             self._listen(chime=False, seconds=self._settings.followup_seconds)

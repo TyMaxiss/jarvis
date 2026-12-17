@@ -54,6 +54,7 @@ UI_FIELDS: dict[str, frozenset[str]] = {
             "input_device",
             "wake_confidence",
             "followup_seconds",
+            "live_timeout",
             "min_silence_ms",
             "sounds",
         }
@@ -83,6 +84,7 @@ LIVE_FIELDS = frozenset(
         ("general", "dry_run"),
         ("general", "check_updates"),
         ("llm", "enabled"),
+        ("voice", "live_timeout"),
         ("tts", "volume"),
         *(("ui", key) for key in UI_FIELDS["ui"]),
     }
@@ -461,6 +463,7 @@ def settings_view(config: AppConfig, store: SettingsStore, choices: Choices) -> 
             "input_device": microphone,
             "wake_confidence": voice.wake_confidence,
             "followup_seconds": voice.followup_seconds,
+            "live_timeout": voice.live_timeout,
             "min_silence_ms": voice.min_silence_ms,
             "sounds": voice.sounds,
         },

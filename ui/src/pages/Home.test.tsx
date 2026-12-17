@@ -121,3 +121,33 @@ describe('Главная, пока голос загружается', () => {
     expect(screen.getByText('Команды текстом уже работают.')).toBeTruthy()
   })
 })
+
+describe('Полу-Live', () => {
+  it('показывает состояние, начинает и завершает разговор', async () => {
+    const state = await createMockApi(() => {}).get_state()
+    const { rerender } = render(<Home state={state} onOpenSettings={() => {}} />)
+    const start = screen.getByRole('button', { name: 'Начать диалог' })
+    expect(start.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(start)
+    expect(call).toHaveBeenCalledWith('voice_live', true)
+    const active: AppState = { ...state, voice: { ...state.voice, live: true, state: 'listening', live_timeout: 90 } }
+    rerender(<Home state={active} onOpenSettings={() => {}} />)
+    expect(screen.getByText('Микрофон включён')).toBeTruthy()
+    expect(screen.getByText(/1 минуту 30 секунд/)).toBeTruthy()
+    expect(screen.getByText('Диалог · слушаю вас…')).toBeTruthy()
+    rerender(<Home state={{ ...active, busy: true }} onOpenSettings={() => {}} />)
+    expect(screen.getByText('Отвечаю, можно перебить')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Завершить диалог' }))
+    expect(call).toHaveBeenCalledWith('voice_live', false)
+    fireEvent.click(screen.getByRole('button', { name: 'Остановить' }))
+    expect(call).toHaveBeenCalledWith('voice_stop')
+  })
+
+  it('не включает микрофон на паузе', async () => {
+    const state = await createMockApi(() => {}).get_state()
+    state.voice.paused = true
+    render(<Home state={state} onOpenSettings={() => {}} />)
+    const start = screen.getByRole('button', { name: 'Начать диалог' }) as HTMLButtonElement
+    expect(start.disabled).toBe(true)
+  })
+})

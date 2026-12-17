@@ -9,6 +9,12 @@ import { formatMs } from '../lib/format'
 import type { LlmProfileInfo, LlmRequest, Settings } from '../lib/types'
 
 const OTHER_MODEL = '__other__'
+const openCodeNames: Record<string, string> = {
+  'deepseek-v4.1-flash-fast': 'DeepSeek V4.1 Flash 1214 Fast',
+  'deepseek-v4.1-flash-ultra-fast': 'DeepSeek V4.1 Flash 1214 Ultra Fast',
+  'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash 1214',
+  'deepseek-v4-pro': 'DeepSeek V4 Pro',
+}
 
 interface Draft {
   model: string
@@ -53,8 +59,20 @@ export function LlmSection({
   const busy = status.kind === 'busy'
 
   const profile = llm.profiles.find((item) => item.name === selected) ?? llm.profiles[0]
+  const openCode = profile.name === 'opencode_go' || profile.name === 'opencode_zen'
+  const modelName = (id: string) => (openCode ? openCodeNames[id] ?? id : id)
   const draft = drafts[profile.name] ?? initialDraft(profile)
+  const clearModels = () => {
+    setServerModels((prev) => {
+      const next = { ...prev }
+      for (const item of llm.profiles) {
+        if (item.name === profile.name || (profile.key_env && item.key_env === profile.key_env)) delete next[item.name]
+      }
+      return next
+    })
+  }
   const setDraft = (values: Partial<Draft>) => {
+    if (values.key !== undefined || values.base_url !== undefined) clearModels()
     setDrafts((prev) => ({ ...prev, [profile.name]: { ...draft, ...values } }))
     if (status.kind !== 'busy') setStatus({ kind: 'idle' })
   }
@@ -71,7 +89,10 @@ export function LlmSection({
     key: draft.key.trim(),
     base_url: profile.base_url_editable ? draft.base_url.trim() : '',
   })
-  const missing = missingField(profile, draft)
+  const missing =
+    openCode && draft.model.trim().endsWith('-free')
+      ? 'Бесплатные модели работают только в OpenCode. Для подписки выберите OpenCode Go.'
+      : missingField(profile, draft)
   const active = profile.name === llm.profile
   const dirty =
     !active ||
@@ -105,6 +126,7 @@ export function LlmSection({
     if (!result) return setStatus({ kind: 'error', text: 'Не удалось связаться с ассистентом' })
     if (!result.ok || !result.settings) return setStatus({ kind: 'error', text: result.errors.join('; ') })
     onSettings(result.settings)
+    if (draft.key) clearModels()
     setDrafts((prev) => {
       const next = { ...prev }
       delete next[profile.name]
@@ -121,11 +143,13 @@ export function LlmSection({
     if (!result) return setStatus({ kind: 'error', text: 'Не удалось связаться с ассистентом' })
     if (!result.ok || !result.settings) return setStatus({ kind: 'error', text: result.errors.join('; ') })
     onSettings(result.settings)
+    clearModels()
     setStatus({ kind: 'ok', text: 'Ключ удалён с этого компьютера' })
   }
 
-  const recommended = profile.models
-  const fromServer = (serverModels[profile.name] ?? []).filter((model) => !recommended.includes(model))
+  const available = serverModels[profile.name]
+  const recommended = openCode && available ? profile.models.filter((model) => available.includes(model)) : profile.models
+  const fromServer = (available ?? []).filter((model) => !recommended.includes(model))
   const known = [...recommended, ...fromServer]
   const manual = draft.otherModel || (!known.length && profile.base_url_editable)
 
@@ -169,15 +193,7 @@ export function LlmSection({
                   item.key_set ? 'bg-ok' : !item.key_env || item.key_optional ? 'bg-faint' : 'bg-warn',
                 )}
               />
-              {item.key_set
-                ? item.key_from_system
-                  ? 'ключ из Windows'
-                  : 'ключ сохранён'
-                : !item.key_env
-                  ? 'без ключа'
-                  : item.key_optional
-                    ? 'ключ — если нужен'
-                    : 'нужен ключ'}
+              {profileCaption(item)}
             </span>
           </button>
         ))}
@@ -217,6 +233,7 @@ export function LlmSection({
               <div className="relative flex-1">
                 <TextInput
                   aria-label="Ключ API"
+                  disabled={busy}
                   type={showKey ? 'text' : 'password'}
                   autoComplete="off"
                   spellCheck={false}
@@ -265,12 +282,14 @@ export function LlmSection({
                     : setDraft({ model: event.target.value })
                 }
               >
-                {draft.model && !known.includes(draft.model) && <option value={draft.model}>{draft.model}</option>}
+                {draft.model && !known.includes(draft.model) && (
+                  <option value={draft.model}>{modelName(draft.model)}{openCode && available ? ' · нет в списке' : ''}</option>
+                )}
                 {recommended.length > 0 && (
                   <optgroup label="Рекомендуемые">
                     {recommended.map((model) => (
                       <option key={model} value={model}>
-                        {model}
+                        {modelName(model)}
                       </option>
                     ))}
                   </optgroup>
@@ -279,7 +298,7 @@ export function LlmSection({
                   <optgroup label="Доступные по ключу">
                     {fromServer.map((model) => (
                       <option key={model} value={model}>
-                        {model}
+                        {modelName(model)}
                       </option>
                     ))}
                   </optgroup>
@@ -300,6 +319,14 @@ export function LlmSection({
               <RefreshCw size={15} className={status.kind === 'busy' && status.action === 'models' ? 'animate-spin-slow' : ''} />
             </IconButton>
           </div>
+          {openCode && !manual && (
+            <p className="text-[12px] text-muted">
+              <span className="font-mono">{draft.model}</span>
+              {available && !available.includes(draft.model) && (
+                <span className="ml-2 text-warn">В каталоге по этому ключу такой модели нет. Выберите другую.</span>
+              )}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -323,6 +350,14 @@ export function LlmSection({
       </div>
     </Card>
   )
+}
+
+function profileCaption(profile: LlmProfileInfo): string {
+  if (profile.name === 'opencode_zen') return 'оплата с баланса'
+  if (profile.name === 'opencode_go') return 'по подписке'
+  if (profile.key_set) return profile.key_from_system ? 'ключ из Windows' : 'ключ сохранён'
+  if (!profile.key_env) return 'без ключа'
+  return profile.key_optional ? 'ключ — если нужен' : 'нужен ключ'
 }
 
 /** Подсказка в поле ключа: какой ключ уже есть или как выглядит нужный. */

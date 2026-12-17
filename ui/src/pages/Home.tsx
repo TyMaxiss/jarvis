@@ -1,4 +1,5 @@
 import {
+  AudioLines,
   Bell,
   CircleAlert,
   History,
@@ -44,65 +45,99 @@ function Hero({ state }: { state: AppState }) {
   const working = voice.state === 'recognizing' || voice.state === 'processing'
   const busy = voice.loading || working
   // Пока ассистент слушает, выполняет задачу или говорит, кнопка его останавливает (как Ctrl+Alt+Q).
-  const stoppable = listening || working || state.busy
+  const stoppable = voice.live || listening || working || state.busy
   const label = stoppable ? 'Остановить' : 'Слушать команду'
   return (
-    <Card className="flex items-center gap-7 p-7">
-      <button
-        type="button"
-        aria-label={label}
-        title={label}
-        disabled={!stoppable && (!voice.enabled || voice.paused)}
-        onClick={() => void call(stoppable ? 'voice_stop' : 'voice_listen')}
-        className={cx(
-          'relative flex h-[88px] w-[88px] shrink-0 items-center justify-center rounded-full transition duration-200 ease-out',
-          listening ? 'bg-accent text-white shadow-[0_0_40px_-6px_var(--accent)]' : 'bg-surface-2 text-text hover:bg-surface-3',
-          'disabled:cursor-default disabled:opacity-60',
+    <Card className="px-7 py-0">
+      <div className="flex items-center gap-7 py-6">
+        <button
+          type="button"
+          aria-label={label}
+          title={label}
+          disabled={!stoppable && (!voice.enabled || voice.paused)}
+          onClick={() => void call(stoppable ? 'voice_stop' : 'voice_listen')}
+          className={cx(
+            'relative flex h-[88px] w-[88px] shrink-0 items-center justify-center rounded-full transition duration-200 ease-out',
+            listening ? 'bg-accent text-white shadow-[0_0_40px_-6px_var(--accent)]' : 'bg-surface-2 text-text hover:bg-surface-3',
+            'disabled:cursor-default disabled:opacity-60',
+          )}
+        >
+          {listening && <span className="animate-pulse-ring absolute inset-0 rounded-full border-2 border-accent" />}
+          {busy && <span className="animate-spin-slow absolute inset-1 rounded-full border-2 border-transparent border-t-accent" />}
+          {stoppable ? (
+            <Square size={24} fill="currentColor" />
+          ) : voice.enabled && !voice.paused ? (
+            <Mic size={30} />
+          ) : (
+            <MicOff size={30} />
+          )}
+        </button>
+        <div className="min-w-0 flex-1">
+          <h1 className="font-display text-[22px] font-semibold tracking-tight">{voiceLabel(state)}</h1>
+          {voice.live ? (
+            <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
+              Чтобы выйти, скажите «стоп» или нажмите <Keys value={voice.stop_key} />. Без новых реплик диалог завершится через{' '}
+              {durationText(voice.live_timeout)}.
+            </p>
+          ) : voice.enabled ? (
+            <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
+              {voice.wake_word && `Скажите «${state.name}, …»`}
+              {voice.wake_word && voice.push_to_talk_key && ' или нажмите '}
+              {!voice.wake_word && voice.push_to_talk_key && 'Нажмите '}
+              {voice.push_to_talk_key && <Keys value={voice.push_to_talk_key} />}. Остановить — этой же кнопкой,{' '}
+              <Keys value={voice.stop_key} /> или «стоп».
+            </p>
+          ) : voice.loading ? (
+            <LoadingNote step={voice.step} progress={voice.progress} />
+          ) : (
+            <p className="mt-1.5 flex items-center gap-2 text-[13px] text-warn">
+              <CircleAlert size={15} className="shrink-0" />
+              {voice.problem || 'Голос выключен в настройках'}
+            </p>
+          )}
+        </div>
+        {voice.failed && (
+          // Голос не запустился: перезапуск часто помогает — одной кнопкой, без выхода из трея.
+          <Button variant="subtle" icon={<RotateCcw size={15} />} onClick={() => void call('restart')}>
+            Перезапустить
+          </Button>
         )}
-      >
-        {listening && <span className="animate-pulse-ring absolute inset-0 rounded-full border-2 border-accent" />}
-        {busy && <span className="animate-spin-slow absolute inset-1 rounded-full border-2 border-transparent border-t-accent" />}
-        {stoppable ? (
-          <Square size={24} fill="currentColor" />
-        ) : voice.enabled && !voice.paused ? (
-          <Mic size={30} />
-        ) : (
-          <MicOff size={30} />
-        )}
-      </button>
-      <div className="min-w-0 flex-1">
-        <h1 className="font-display text-[22px] font-semibold tracking-tight">{voiceLabel(state)}</h1>
-        {voice.enabled ? (
-          <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
-            {voice.wake_word && `Скажите «${state.name}, …»`}
-            {voice.wake_word && voice.push_to_talk_key && ' или нажмите '}
-            {!voice.wake_word && voice.push_to_talk_key && 'Нажмите '}
-            {voice.push_to_talk_key && <Keys value={voice.push_to_talk_key} />}. Остановить — этой же кнопкой,{' '}
-            <Keys value={voice.stop_key} /> или «стоп».
-          </p>
-        ) : voice.loading ? (
-          <LoadingNote step={voice.step} progress={voice.progress} />
-        ) : (
-          <p className="mt-1.5 flex items-center gap-2 text-[13px] text-warn">
-            <CircleAlert size={15} className="shrink-0" />
-            {voice.problem || 'Голос выключен в настройках'}
-          </p>
+        {voice.enabled && (
+          <Button
+            variant="subtle"
+            icon={voice.paused ? <Play size={15} /> : <Pause size={15} />}
+            onClick={() => void call('voice_pause', !voice.paused)}
+          >
+            {voice.paused ? 'Продолжить' : 'Пауза'}
+          </Button>
         )}
       </div>
-      {voice.failed && (
-        // Голос не запустился: перезапуск часто помогает — одной кнопкой, без выхода из трея.
-        <Button variant="subtle" icon={<RotateCcw size={15} />} onClick={() => void call('restart')}>
-          Перезапустить
-        </Button>
-      )}
       {voice.enabled && (
-        <Button
-          variant="subtle"
-          icon={voice.paused ? <Play size={15} /> : <Pause size={15} />}
-          onClick={() => void call('voice_pause', !voice.paused)}
-        >
-          {voice.paused ? 'Продолжить' : 'Пауза'}
-        </Button>
+        <div className="flex items-center justify-between gap-5 border-t border-line py-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[14px] font-semibold">
+              <AudioLines size={17} className="text-accent" />
+              Полу-Live
+              {voice.live && <Badge tone="ok">Микрофон включён</Badge>}
+            </div>
+            <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
+              {voice.live
+                ? 'Спросите «Что сейчас на экране?», чтобы показать экран. Если слышно эхо, наденьте наушники.'
+                : `Можно перебивать и не повторять «${state.name}». Экран доступен только по запросу.`}
+            </p>
+          </div>
+          <Button
+            className="shrink-0"
+            variant={voice.live ? 'danger' : 'primary'}
+            icon={voice.live ? <Square size={13} fill="currentColor" /> : <AudioLines size={16} />}
+            aria-pressed={voice.live}
+            title={voice.live ? 'Остановить голос и завершить диалог' : 'Можно сказать «Включи режим диалога»'}
+            disabled={!voice.live && (voice.paused || working || state.busy || voice.state === 'capturing' || voice.state === 'holding')}
+            onClick={() => void call('voice_live', !voice.live)}
+          >
+            {voice.live ? 'Завершить диалог' : 'Начать диалог'}
+          </Button>
+        </div>
       )}
     </Card>
   )

@@ -52,7 +52,7 @@ class World:
     ) -> None:
         self.calls: list[str] = []
         self.clock = Clock()
-        registry = ActionRegistry()
+        self.registry = registry = ActionRegistry()
 
         @registry.action("open_app", "Открыть программу")
         def open_app(name: Annotated[str, Field(min_length=1)]) -> str:
@@ -368,3 +368,100 @@ def test_sentence_streamer(pieces: list[str], sentences: list[str]) -> None:
 
 def test_llm_error_type_is_exported() -> None:
     assert issubclass(LlmError, Exception)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Расскажи анекдот",
+        "Как поменять разрешение экрана?",
+        "Не смотри на экран",
+        "Скажи, как сделать снимок экрана",
+        "Что такое экран?",
+        "Что сейчас на экране, только не делай скриншот",
+        "Что на экране без снимка?",
+        "Сколько сейчас времени?",
+    ],
+)
+def test_live_blocks_unsolicited_screen_even_if_model_calls_hidden_tool(tmp_path: Path, phrase: str) -> None:
+    w, shots = screen_world(tmp_path, vision=True)
+    result = w.agent.run(phrase, live=True)
+    assert "describe_screen" not in {tool["function"]["name"] for tool in w.fake.requests[0]["tools"]}
+    assert result.steps[0].status == "forbidden" and shots.taken == 0
+    assert "notepad.exe" not in str(w.request(0)) and "jpeg" not in str(w.request(1))
+    assert not w.journal_path.exists()
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Что сейчас на экране?",
+        "Джарвис, что у меня на экране?",
+        "Что написано в этом окне?",
+        "Посмотри на экран и объясни ошибку",
+        "Прочитай текст с экрана",
+        "Опиши экран.",
+        "Опиши, что сейчас на экране.",
+    ],
+)
+def test_live_screen_is_only_for_current_turn(tmp_path: Path, phrase: str) -> None:
+    w, shots = screen_world(tmp_path, vision=True)
+    w.agent.run(phrase, live=True)
+    assert "describe_screen" in {tool["function"]["name"] for tool in w.fake.requests[0]["tools"]}
+    assert shots.taken == 1 and "data:image/jpeg" in str(w.request(1))
+    assert "Окно «Блокнот»" in str(w.request(1))
+    w.agent.run("А что дальше?", live=True)
+    assert "Открыт Блокнот." in str(w.request(2))  # смысл разговора остался
+    assert "Окно «Блокнот»" not in str(w.request(2))  # описание UI Automation и JPEG удалены
+    assert "data:image/jpeg" not in str(w.request(2)) and "notepad.exe" not in str(w.request(2))
+    assert "describe_screen" not in {tool["function"]["name"] for tool in w.fake.requests[2]["tools"]}
+
+
+def test_live_never_sends_normal_mode_window_titles_or_more_than_one_shot(tmp_path: Path) -> None:
+    shots = Shots()
+    w = World(
+        tmp_path,
+        [
+            text_reply("Привет!"),
+            tool_reply(("describe_screen", {}), ("describe_screen", {})),
+            text_reply("Да."),
+        ],
+        attachments=shots.take,
+    )
+    w.agent.run("Привет!")
+    assert "notepad.exe" in str(w.request(0))
+    result = w.agent.run("Что на экране?", live=True)
+    assert "notepad.exe" not in str(w.request(1))
+    assert shots.taken == 1 and result.steps[-1].status == "forbidden"
+
+
+def test_live_active_window_and_click_are_limited_to_requested_turn(tmp_path: Path) -> None:
+    w = World(
+        tmp_path,
+        [
+            tool_reply(("get_active_window", {}), ("click_screen", {}), ("describe_screen", {})),
+            tool_reply(("click_screen", {})),
+            text_reply("Готово."),
+            tool_reply(("get_active_window", {}), ("click_screen", {})),
+            text_reply("Нет доступа."),
+        ],
+        attachments=lambda: b"jpeg",
+        profiles={"ollama": {"vision": True}},
+    )
+
+    @w.registry.action("get_active_window", "Активное окно")
+    def get_active_window() -> str:
+        return "Личный документ"
+
+    @w.registry.action("click_screen", "Щелчок по снимку")
+    def click_screen() -> str:
+        w.calls.append("click")
+        return "Готово"
+
+    result = w.agent.run("Посмотри на экран и нажми кнопку", live=True)
+    assert [s.status for s in result.steps] == ["done", "forbidden", "done", "done"]
+    assert "Личный документ" in str(w.request(1))
+    result = w.agent.run("Что дальше?", live=True)
+    assert [s.status for s in result.steps] == ["forbidden", "forbidden"]
+    assert "Личный документ" not in str(w.request(3))
+    assert w.calls == ["click"]

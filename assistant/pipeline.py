@@ -182,7 +182,7 @@ class Pipeline:
             self._agent.forget()
 
     def handle_text(
-        self, text: str, source: str = "local", confirmer: Confirmer | None = None
+        self, text: str, source: str = "local", confirmer: Confirmer | None = None, *, live: bool = False
     ) -> PipelineResult:
         """Обрабатывает фразу: ищет команду, выполняет, произносит ответ.
 
@@ -205,7 +205,7 @@ class Pipeline:
                     log.info("«%s» не выполняю: ассистента остановили", text)
                     result = self._stopped(text)
                 else:
-                    result = self._handle(text, source, confirmer, new_request())
+                    result = self._handle(text, source, confirmer, new_request(), live=live)
         self._journal_phrase(result, source)
         return result
 
@@ -266,7 +266,9 @@ class Pipeline:
             error=result.problem,
         )
 
-    def _handle(self, text: str, source: str, confirmer: Confirmer | None, request: str) -> PipelineResult:
+    def _handle(
+        self, text: str, source: str, confirmer: Confirmer | None, request: str, *, live: bool
+    ) -> PipelineResult:
         started = time.perf_counter()
         match = self._matcher.match(text, self._window_provider())
         match_ms = (time.perf_counter() - started) * 1000
@@ -288,6 +290,7 @@ class Pipeline:
                     confirmer=confirmer,
                     cancel=self._cancel,
                     on_step=self.on_agent_step,
+                    live=live,
                     request=request,
                 )
                 reply = agent.text

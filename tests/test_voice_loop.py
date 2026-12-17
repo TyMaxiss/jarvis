@@ -85,6 +85,7 @@ class Harness:
         self.status = RecordingStatus()
         self.stt = FakeSTT(SCRIPT)
         self.stopped = threading.Event()
+        self.barged = threading.Event()
         self.task: Callable[[str], object] | None = None
         self._reply = reply
 
@@ -112,6 +113,7 @@ class Harness:
             chime=(np.zeros(2205, dtype=np.float32), 22050),
             stop_spotter=stop_spotter or (FakeSpotter(word="стоп", value=STOP) if stop else None),  # type: ignore[arg-type]
             on_stop=self.stopped.set,
+            on_barge=self.barged.set,
             busy=busy,
             dictation=dictation,
         )
@@ -846,3 +848,215 @@ def test_is_stop_over_speech(words: list[tuple[str, float]], over_speech: bool, 
     loop = Harness(silence(100)).loop
     heard = SpotResult(" ".join(w for w, _ in words), tuple(words))
     assert loop.is_stop(heard, over_speech) is expected
+
+
+def test_live_button_allows_multiple_turns_and_stops_after_silence() -> None:
+    audio = np.concatenate(
+        [
+            silence(400),
+            speech(5002, 650),
+            silence(2500),
+            speech(5003, 680),
+            silence(5000),
+            speech(5004, 600),
+            silence(1200),
+        ]
+    )
+    h = Harness(audio, settings=VoiceSettings(followup_seconds=0, live_timeout=4), understood=False)
+    h.loop.start_live()
+    h.run()
+    assert h.handled == ["Сделай громче.", "Который час?"]
+    assert h.speech.sounds == 1
+    assert [detail for kind, detail in h.status.events if kind == "live"] == ["on", "off"]
+    assert h.loop.state is VoiceState.IDLE and not h.loop.live
+
+
+def test_live_start_by_name_end_by_voice_and_ordinary_mode_returns() -> None:
+    audio = np.concatenate(
+        [
+            speech(WAKE, 320),
+            speech(6001, 960),
+            silence(950),
+            speech(5002, 710),
+            silence(700),
+            speech(6002, 760),
+            silence(800),
+            speech(5003, 650),
+            silence(950),
+            speech(WAKE, 320),
+            speech(5001, 960),
+            silence(950),
+        ]
+    )
+    h = Harness(audio)
+    h.stt.script = {**SCRIPT, 6001: "Джарвис, включи режим диалога!", 6002: "Заверши диалог."}
+    h.run()
+    assert h.handled == ["Сделай громче.", "Открой ютуб."]
+    assert h.stopped.is_set() and not h.loop.live
+    pauses = [detail for kind, detail in h.status.events if kind == "latency"]
+    assert "пауза 420" in pauses[0] and "пауза 500" in pauses[1]
+    assert h.stt.beams == [None, 1, 1, None]
+
+
+def test_live_barge_interrupts_playback_and_keeps_beginning_of_new_phrase() -> None:
+    h = Harness(
+        np.concatenate([speech(5002, 640), silence(960), speech(5003, 800), silence(960)]),
+        speech_out=FakeSpeech(speak_blocks=200),
+        dictation=FakeDictation(),
+    )
+    h.loop.start_live()
+    h.run()
+    assert h.handled == ["Сделай громче.", "Который час?"]
+    assert h.speech.stops >= 1 and h.loop.live and not h.stopped.is_set()
+    assert h.stt.speech_ms == [640, 800]
+    assert any(state == "partial" and text for state, text in h.status.events)
+
+
+def test_live_keeps_quiet_first_syllable_when_request_finishes_before_vad_start() -> None:
+    h = Harness(silence(64))
+    h.loop.start_live()
+    h.loop.handle_events()
+    for block in blocks(speech(300, 96)):  # тихое начало до порога детектора
+        h.loop.feed(block)
+    h.loop._after_response(followup=True)
+    for block in blocks(np.concatenate([speech(5003, 640), silence(704)])):
+        h.loop.feed(block)
+    assert h.handled == ["Который час?"]
+    assert h.stt.speech_ms == [736]
+
+
+@pytest.mark.parametrize("with_spotter", [True, False])
+def test_live_barge_cancels_pending_request_without_losing_words(with_spotter: bool) -> None:
+    h = Harness(
+        np.concatenate([speech(5002, 640), silence(736), speech(5003, 800), silence(960)]),
+        stop=with_spotter,
+        reply=None,
+    )
+    interrupted: list[bool] = []
+
+    def task(text: str) -> None:
+        if not interrupted:
+            interrupted.append(h.barged.wait(2))
+            h.speech.say("Поздний ответ")
+
+    h.task = task
+    h.loop.start_live()
+    h.run()
+    assert interrupted == [True] and not h.stopped.is_set()
+    assert h.handled == ["Сделай громче.", "Который час?"]
+    assert h.stt.speech_ms == [640, 800]
+    assert h.loop.live and h.loop.state is VoiceState.LISTENING
+    assert not h.speech.speaking
+
+
+def test_live_stop_cancels_pending_task_and_disables_continuation() -> None:
+    h = Harness(
+        np.concatenate(
+            [
+                speech(5002, 640),
+                silence(736),
+                speech(STOP, 350),
+                silence(800),
+                speech(5003, 640),
+                silence(800),
+            ]
+        ),
+        stop=True,
+        reply=None,
+    )
+    h.task = lambda text: h.barged.wait(2)
+    h.loop.start_live()
+    h.run()
+    assert h.handled == ["Сделай громче."] and h.stopped.is_set()
+    assert h.stt.calls == [5002] and not h.loop.live and h.loop.state is VoiceState.IDLE
+
+
+def test_live_keeps_listening_after_noise_and_empty_transcript() -> None:
+    h = Harness(
+        np.concatenate(
+            [
+                speech(5002, 650),
+                silence(960),
+                speech(5004, 96),
+                silence(750),
+                speech(ECHO, 520),
+                silence(720),
+                speech(5003, 720),
+                silence(800),
+            ]
+        ),
+    )
+    h.loop.start_live()
+    h.run()
+    assert h.handled == ["Сделай громче.", "Который час?"]
+    assert h.stt.calls == [5002, ECHO, 5003] and h.loop.live
+
+
+def test_live_short_noise_during_speech_does_not_interrupt() -> None:
+    h = Harness(
+        np.concatenate([speech(5002, 640), silence(960), speech(5004, 96), silence(750)]),
+        speech_out=FakeSpeech(speak_blocks=200),
+    )
+    h.loop.start_live()
+    h.run()
+    assert h.handled == ["Сделай громче."] and not h.speech.stops
+    assert h.speech.speaking and h.loop.live
+
+
+def test_live_timeout_is_counted_from_end_of_audio() -> None:
+    h = Harness(
+        np.concatenate([speech(5002, 640), silence(3000), speech(5003, 800), silence(500)]),
+        settings=VoiceSettings(live_timeout=1),
+        speech_out=FakeSpeech(speak_blocks=65),
+    )
+    h.loop.start_live()
+    h.run()
+    assert h.handled == ["Сделай громче.", "Который час?"]
+
+
+def test_live_pause_and_manual_stop_never_resume_open_microphone() -> None:
+    for how in ("pause", "stop"):
+        h = Harness(silence(100))
+        h.loop.start_live()
+        h.loop.handle_events()
+        for block in blocks(speech(5002, 450)):
+            h.loop.feed(block)
+        assert h.loop.state is VoiceState.CAPTURING
+        if how == "pause":
+            h.loop.set_paused(True)
+            h.loop.start_live()  # кнопка во время паузы ничего не делает
+            h.loop.set_paused(False)
+        else:
+            h.loop.interrupt()
+        h.loop.handle_events()
+        for block in blocks(np.concatenate([silence(900), speech(5003, 800), silence(900)])):
+            h.loop.feed(block)
+        assert not h.loop.live and not h.loop.paused and not h.handled
+        assert h.loop.state is VoiceState.IDLE
+
+
+def test_live_does_not_restart_if_interrupted_during_recognition() -> None:
+    h = Harness(np.concatenate([speech(5002, 640), silence(1000), speech(5003, 800), silence(800)]))
+    original = h.stt.transcribe
+
+    def stop(audio: np.ndarray, beam_size: int | None = None):
+        h.loop.interrupt()
+        return original(audio, beam_size)
+
+    h.stt.transcribe = stop
+    h.loop.start_live()
+    h.run()
+    assert not h.loop.live and not h.handled and h.stt.calls == [5002]
+
+
+def test_live_update_timeout_uses_elapsed_silence() -> None:
+    h = Harness(silence(64))
+    h.loop.start_live()
+    h.loop.handle_events()
+    for block in blocks(silence(11000)):
+        h.loop.feed(block)
+    assert h.loop.live
+    h.loop.set_live_timeout(10)
+    h.loop.handle_events()
+    h.loop.feed(silence(32))
+    assert not h.loop.live

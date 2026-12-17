@@ -40,7 +40,8 @@ ANTHROPIC = Service("Claude (Anthropic)", ANTHROPIC_API, "sk-ant-api03-…", "Cl
 OPENAI = Service("OpenAI", "https://api.openai.com/v1", "sk-proj-…", "ChatGPT")
 DEEPSEEK = Service("DeepSeek", "https://api.deepseek.com", "sk-…", "DeepSeek")
 OPENROUTER = Service("OpenRouter", "https://openrouter.ai/api/v1", "sk-or-v1-…")
-SERVICES = (ANTHROPIC, OPENAI, DEEPSEEK, OPENROUTER)
+OPENCODE = Service("OpenCode", "https://opencode.ai", "oc_sk_…", "OpenCode Go")
+SERVICES = (ANTHROPIC, OPENAI, DEEPSEEK, OPENROUTER, OPENCODE)
 
 # Похожи на ключи API, но с ними к моделям не пустят.
 _NOT_API_KEYS = (
@@ -84,6 +85,8 @@ def key_owner(key: str) -> Service | None:
         return OPENAI
     if key.startswith("sk-or-"):
         return OPENROUTER
+    if key.startswith("oc_sk_"):
+        return OPENCODE
     if _DEEPSEEK_KEY.fullmatch(key):
         return DEEPSEEK
     return None

@@ -27,8 +27,10 @@ from assistant.actions.executor import ActionExecutor, PlannedStep, StepStatus
 from assistant.actions.registry import ArgsError, UnknownActionError
 from assistant.actions.winapi import WindowInfo
 from assistant.config import LlmConfig
+from assistant.llm import opencode
 from assistant.llm.client import ChatClient, LlmCancelled, LlmError, create_client
 from assistant.llm.prompts import build_context, build_system_prompt
+from assistant.nlu.screen import screen_requested
 from assistant.safety.confirm import Confirmer
 from assistant.tts.base import Speaker
 
@@ -40,6 +42,7 @@ _STEP_LIMIT_REPLY = "Задача оказалась слишком длинно
 _CANCELLED_TOOL = "Отменено пользователем"
 # Ответ модели и так озвучивается: отдельный инструмент «сказать» ей не нужен.
 _HIDDEN_TOOLS = ("say",)
+_SCREEN_TOOLS = ("describe_screen", "get_active_window", "click_screen")
 _SENTENCE_END = re.compile(r"[.!?…]+[»\")]*\s+")
 # Исходы шага, о которых модели сообщается как об ошибке (Claude: tool_result с is_error).
 _FAILED_STEPS = frozenset({"error", "failed", "forbidden"})
@@ -161,6 +164,7 @@ class Agent:
         self._now = now
         self._attachments = attachments
         self._history: list[list[dict[str, Any]]] = []
+        self._live = False
         self._last_activity: float | None = None
 
     def describe(self) -> str:
@@ -170,6 +174,8 @@ class Agent:
     def forget(self) -> None:
         """Забывает разговор."""
         self._history.clear()
+        if self._settings.active.base_url.rstrip("/") in opencode.CATALOGS:
+            self._client = None  # следующий разговор получит новый x-opencode-session
 
     def reconfigure(self, settings: LlmConfig) -> None:
         """Новые настройки нейросети (сменили профиль, модель или ключ в интерфейсе).
@@ -193,6 +199,7 @@ class Agent:
         confirmer: Confirmer | None = None,
         cancel: threading.Event | None = None,
         on_step: Callable[[AgentStep], None] | None = None,
+        live: bool = False,
         request: str | None = None,
     ) -> AgentResult:
         """Выполняет просьбу пользователя.
@@ -202,6 +209,7 @@ class Agent:
             confirmer: как подтверждать рискованные действия.
             cancel: если установлено — задача прерывается.
             on_step: вызывается после каждого выполненного инструмента.
+            live: в режиме диалога доступ к экрану разрешается отдельно для каждой реплики.
             request: id фразы для журнала: по нему История связывает фразу и действия.
         """
         cancel = cancel or threading.Event()
@@ -209,6 +217,11 @@ class Agent:
         deadline = started + self._settings.timeout
         if self._last_activity is not None and started - self._last_activity > self._settings.reset_after:
             self.forget()
+        if live != self._live:
+            # В обычном режиме контекст может содержать заголовки окон и описания экрана.
+            self.forget()
+            self._live = live
+        screen = not live or screen_requested(text, self._name)
         result = AgentResult()
 
         def speak(sentence: str) -> None:
@@ -216,13 +229,24 @@ class Agent:
                 self._say(result, sentence)
 
         streamer = SentenceStreamer(speak)
-        exchange: list[dict[str, Any]] = [{"role": "user", "content": f"{self._context()}\n{text}"}]
+        context = build_context(self._now()) if live else self._context()
+        exchange: list[dict[str, Any]] = [{"role": "user", "content": f"{context}\n{text}"}]
         try:
             client = self._get_client()
         except LlmError as exc:
             return self._unavailable(result, exc, started)
-        tools = self._executor.registry.tools(exclude=_HIDDEN_TOOLS)
+        hidden: tuple[str, ...] = _HIDDEN_TOOLS
+        if live:
+            # Координаты прошлого снимка не должны попасть в новую реплику.
+            hidden += ("click_screen",) if screen else _SCREEN_TOOLS
+        tools = self._executor.registry.tools(exclude=hidden)
         system = build_system_prompt(self._name)
+        if live:
+            system += (
+                "\nЭто устный диалог. Отвечай сразу, короткими фразами. "
+                "Если инструмент describe_screen недоступен, не пытайся получить снимок другим способом. "
+                "Если без него не обойтись, предложи сказать «посмотри на экран»."
+            )
 
         for _ in range(self._settings.max_steps):
             remaining = deadline - self._clock()
@@ -245,6 +269,9 @@ class Agent:
                 result.status = AgentStatus.CANCELLED
                 break
             except LlmError as exc:
+                if cancel.is_set():
+                    result.status = AgentStatus.CANCELLED
+                    break
                 if result.requests == 0:
                     return self._unavailable(result, exc, started)
                 result.error = str(exc)
@@ -261,14 +288,33 @@ class Agent:
                 if cancel.is_set():
                     exchange.append({"role": "tool", "tool_call_id": call.id, "content": _CANCELLED_TOOL})
                     continue
-                step = self._run_tool(
-                    len(result.steps) + 1, call.name, call.arguments, text, confirmer, cancel, request
-                )
+                if call.name in hidden:
+                    # Одного исключения из схемы мало: модель всё равно может прислать вызов.
+                    step = AgentStep(
+                        len(result.steps) + 1, call.name, {}, "forbidden", "Инструмент недоступен"
+                    )
+                else:
+                    step = self._run_tool(
+                        len(result.steps) + 1, call.name, call.arguments, text, confirmer, cancel, request
+                    )
                 result.steps.append(step)
                 if on_step is not None:
                     on_step(step)
                 message = {"role": "tool", "tool_call_id": call.id, "content": step.text}
-                image = self._attachments() if self._attachments is not None else None
+                image = None
+                if live and call.name == "get_active_window" and call.name not in hidden:
+                    message["_screen"] = True
+                if call.name == "describe_screen" and screen:
+                    if self._attachments is not None:
+                        image = self._attachments()
+                    if live:
+                        # В рамках одной реплики хватает одного снимка.
+                        screen = False
+                        if image and self._settings.active.vision and step.status not in _FAILED_STEPS:
+                            hidden = _HIDDEN_TOOLS
+                        hidden = (*hidden, "describe_screen")
+                        tools = self._executor.registry.tools(exclude=hidden)
+                        message["_screen"] = True
                 if step.status in _FAILED_STEPS:
                     message["_is_error"] = True
                 elif image and self._settings.active.vision:
@@ -280,6 +326,9 @@ class Agent:
         else:
             self._finish(result, AgentStatus.STEP_LIMIT, _STEP_LIMIT_REPLY, exchange)
 
+        if live and result.status is AgentStatus.CANCELLED and len(exchange) == 1:
+            # «Нет, покороче» должно относиться к прерванному вопросу, даже если API ещё молчал.
+            exchange.append({"role": "assistant", "content": f"{result.text} [Ответ прерван]".strip()})
         self._remember(exchange)
         result.total_ms = (self._clock() - started) * 1000
         log.info(
@@ -313,7 +362,13 @@ class Agent:
         Снимки экрана нужны только в своей задаче: в истории они не пересылаются с каждой просьбой.
         """
         if len(exchange) > 1 and self._settings.history > 0:
-            self._history.append([{k: v for k, v in m.items() if k != "_image"} for m in exchange])
+            history = []
+            for message in exchange:
+                saved = {k: v for k, v in message.items() if k not in ("_image", "_screen")}
+                if message.get("_screen"):
+                    saved["content"] = "Экран был показан по просьбе пользователя"
+                history.append(saved)
+            self._history.append(history)
             del self._history[: -self._settings.history]
         self._last_activity = self._clock()
 

@@ -22,6 +22,7 @@ export function voiceLabel(state: AppState | null): string {
     return voice.problem ? 'Голос недоступен' : voiceStates.off
   }
   if (voice.paused) return voiceStates.paused
+  if (voice.live && voice.state === 'listening') return state.busy ? 'Отвечаю, можно перебить' : 'Диалог · слушаю вас…'
   if (voice.state === 'idle' && voice.wake_word) return `Жду «${state.name}»`
   return voiceStates[voice.state] ?? voiceStates.idle
 }

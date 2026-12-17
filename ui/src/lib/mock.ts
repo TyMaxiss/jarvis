@@ -24,6 +24,19 @@ const JARVIS_STYLE =
   'к этому располагает, — без сарказма и театральности. Темп: размеренный, без спешки; короткие паузы перед важным; ' +
   'чёткая дикция. Эмоции: сдержанная теплота.'
 
+const openCode = {
+  provider: 'openai',
+  base_url_editable: false,
+  configured: true,
+  key_env: 'OPENCODE_API_KEY',
+  key_set: false,
+  key_hint: '',
+  key_from_system: false,
+  key_optional: false,
+  key_url: 'https://opencode.ai/console',
+  key_example: 'oc_sk_…',
+} as const
+
 const profiles: LlmProfileInfo[] = [
   {
     name: 'deepseek',
@@ -99,6 +112,24 @@ const profiles: LlmProfileInfo[] = [
     key_url: '',
     key_example: '',
     note: 'Работает без интернета на этом компьютере. Нужна установленная Ollama и скачанная модель.',
+  },
+  {
+    ...openCode,
+    name: 'opencode_go',
+    title: 'OpenCode Go',
+    model: 'deepseek-v4.1-flash-fast',
+    models: ['deepseek-v4.1-flash-fast', 'deepseek-v4.1-flash', 'deepseek-v4-pro'],
+    base_url: 'https://opencode.ai/inference/go/openai/v1',
+    note: 'По подписке Go. Ключ общий с OpenCode Models.',
+  },
+  {
+    ...openCode,
+    name: 'opencode_zen',
+    title: 'OpenCode Models',
+    model: 'deepseek-v4.1-flash-ultra-fast',
+    models: ['deepseek-v4.1-flash-ultra-fast', 'deepseek-v4.1-flash-fast', 'deepseek-v4.1-flash', 'deepseek-v4-pro'],
+    base_url: 'https://opencode.ai/inference/openai/v1',
+    note: 'Оплата с баланса за каждый запрос, включая проверку. Для подписки выберите OpenCode Go.',
   },
   {
     name: 'custom',
@@ -247,6 +278,8 @@ function makeState(): AppState {
       enabled: true,
       state: 'idle',
       paused: false,
+      live: false,
+      live_timeout: 60,
       wake_word: true,
       push_to_talk_key: 'ctrl+alt+space',
       stop_key: 'ctrl+alt+q',
@@ -315,6 +348,7 @@ function makeSettings(state: AppState): Settings {
       input_device: '',
       wake_confidence: 0.8,
       followup_seconds: 5,
+      live_timeout: 60,
       min_silence_ms: 700,
       sounds: true,
     },
@@ -454,6 +488,7 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
         tts: { ...settings.tts, ...patch.tts },
         ui: { ...settings.ui, ...patch.ui },
       }
+      state.voice.live_timeout = settings.voice.live_timeout
       state.dry_run = settings.general.dry_run
       state.ui = settings.ui
       pushState()
@@ -479,8 +514,10 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
         profile.configured = true
         if (request.base_url) profile.base_url = request.base_url
         if (request.key) {
-          profile.key_set = true
-          profile.key_hint = `••••${request.key.slice(-4)}`
+          for (const item of profiles.filter((p) => p.key_env === profile.key_env)) {
+            item.key_set = true
+            item.key_hint = `••••${request.key.slice(-4)}`
+          }
         }
         state.llm = { ...state.llm, profile: profile.name, title: profile.title, model: profile.model, ready: true, problem: '' }
         settings = { ...settings, llm: { ...settings.llm, profile: profile.name } }
@@ -491,8 +528,10 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
     async llm_forget_key(name: string) {
       const profile = profiles.find((p) => p.name === name)
       if (profile) {
-        profile.key_set = false
-        profile.key_hint = ''
+        for (const item of profiles.filter((p) => p.key_env === profile.key_env)) {
+          item.key_set = false
+          item.key_hint = ''
+        }
       }
       return { ok: true, errors: [], restart: false, settings: structuredClone(settings) }
     },
@@ -508,6 +547,7 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
     async open_tts_key_page() {},
     async voice_pause(paused: boolean) {
       state.voice.paused = paused
+      state.voice.live = false
       state.voice.state = paused ? 'paused' : 'idle'
       pushState()
       return structuredClone(state)
@@ -516,8 +556,17 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
       state.voice.state = 'listening'
       emit({ type: 'voice', payload: { state: 'listening', detail: '' } })
     },
+    async voice_live(enabled: boolean) {
+      state.voice.live = enabled
+      state.voice.state = enabled ? 'listening' : 'idle'
+      state.busy = false
+      pushState()
+      emit({ type: 'voice', payload: { state: state.voice.state, detail: '' } })
+    },
     async voice_stop() {
+      state.voice.live = false
       state.voice.state = 'idle'
+      pushState()
       state.busy = false
       emit({ type: 'stopped', payload: {} })
       emit({ type: 'busy', payload: { busy: false } })

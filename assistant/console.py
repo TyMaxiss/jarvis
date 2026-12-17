@@ -122,6 +122,7 @@ class ConsoleApp:
         self._ask = ask
         self._out = out
         self.on_listen = on_listen
+        self._live = False
         self._delay = 0.0
         pipeline.on_agent_step = self._print_agent_step
 
@@ -145,7 +146,7 @@ class ConsoleApp:
                 time.sleep(self._delay)
             with self._speaker.deferred():
                 try:
-                    result = self._pipeline.handle_text(line, source="local")
+                    result = self._pipeline.handle_text(line, source="local", live=self._live)
                 except KeyboardInterrupt:
                     self._write("  Прервано")
                     continue
@@ -212,6 +213,10 @@ class ConsoleApp:
             self._write(f"  [голос] Распознано: «{detail}»")
         elif state == "latency":
             self._write(f"  [голос] {detail}")
+        elif state == "live":
+            self._live = detail == "on"
+            mode = "включён, говорите без имени" if self._live else "завершён"
+            self._write(f"  [голос] Режим диалога {mode}")
         elif state == "stopped":
             self._write(f"  [голос] Услышал «{detail}» — останавливаю")
         elif state in _VOICE_MESSAGES:

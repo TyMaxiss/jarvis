@@ -18,15 +18,19 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urlparse
+from uuid import uuid4
 
+from assistant import __version__
 from assistant.config import LlmConfig, LlmProfile
-from assistant.llm.keys import rejected_key_message
+from assistant.llm import opencode
+from assistant.llm.keys import rejected_key_message, server_message
 
 log = logging.getLogger(__name__)
 
@@ -133,15 +137,19 @@ def describe_error(exc: Exception, profile: LlmProfile, key: str = "") -> str:
     """Понятное объяснение ошибки OpenAI-совместимого провайдера (key — для подсказки о ключе)."""
     import openai
 
-    detail = str(getattr(exc, "message", "") or exc)
+    detail = server_message(exc, key)
+    if (
+        isinstance(exc, openai.APIStatusError)
+        and exc.status_code == 400
+        and profile.base_url.rstrip("/") in opencode.CATALOGS
+        and re.search(r"model(?:[\s_-]+is)?[\s_-]*unavailable", f"{detail} {exc.body}", re.I)
+    ):
+        return opencode.unavailable(profile.base_url, profile.model)
     if isinstance(exc, openai.AuthenticationError):
         return rejected_key_message(exc, key, profile.base_url)
     if isinstance(exc, openai.PermissionDeniedError):
         if "FreeTierError" in detail or "free tier" in detail.lower():
-            return (
-                "бесплатные модели OpenCode Zen работают только в приложении OpenCode (403 FreeTierError). "
-                "Выберите в настройках другого провайдера или платную модель Zen"
-            )
+            return f"{opencode.FREE_NOTICE} (403 FreeTierError)"
         return f"доступ запрещён (403): {detail}"
     if isinstance(exc, openai.RateLimitError):
         return "превышен лимит запросов (429), повторы не помогли — попробуйте позже"
@@ -286,11 +294,19 @@ class LlmClient:
 
             factory = OpenAI
         self._key = api_key or resolve_api_key(self.profile_name, self.profile)
+        self._catalog = opencode.CATALOGS.get(self.profile.base_url.rstrip("/"))
+        options: dict[str, Any] = {}
+        if self._catalog:
+            options["default_headers"] = {
+                "User-Agent": f"Jarvis-Assistant/{__version__}",
+                "x-opencode-session": uuid4().hex,
+            }
         self._client = factory(
             base_url=self.profile.base_url,
             api_key=self._key,
             max_retries=settings.retries,
             timeout=settings.request_timeout,
+            **options,
         )
 
     def describe(self) -> str:
@@ -321,6 +337,8 @@ class LlmClient:
         import openai
 
         started = time.perf_counter()
+        if self._catalog and self.profile.model.endswith("-free"):
+            raise LlmError(opencode.FREE_NOTICE)
         request: dict[str, Any] = {"model": self.profile.model, "stream": True}
         # У OpenAI Astra и GPT-6.1+ вызывают инструменты через Responses. Остальные
         # OpenAI-совместимые сервисы могут поддерживать только Chat Completions.
@@ -342,8 +360,11 @@ class LlmClient:
                 request[limit] = self.profile.max_tokens
             if tools:
                 request["tools"] = list(tools)
-        if self.profile.extra_body:
-            request["extra_body"] = self.profile.extra_body
+        extra_body = self.profile.extra_body
+        if opencode.is_flash(self.profile.base_url, self.profile.model):
+            extra_body = {"thinking": {"type": "disabled"}, **extra_body}
+        if extra_body:
+            request["extra_body"] = extra_body
         if timeout is not None:
             request["timeout"] = timeout
         try:
@@ -351,8 +372,9 @@ class LlmClient:
         except (LlmCancelled, LlmError):
             raise
         except openai.OpenAIError as exc:
-            log.info("Нейросеть %s: %s", self.describe(), exc)
-            raise LlmError(describe_error(exc, self.profile, self._key)) from exc
+            message = describe_error(exc, self.profile, self._key)
+            log.info("Нейросеть %s: %s", self.describe(), message)
+            raise LlmError(message) from exc
         log.info(
             "Нейросеть %s: первый токен %s мс, всего %.0f мс, вызовов инструментов %d",
             self.describe(),
@@ -371,7 +393,16 @@ class LlmClient:
         import openai
 
         try:
+            if self._catalog:
+                models = self._client.with_options(base_url=self._catalog).models.list()
+                return sorted({m.id for m in models if opencode.supports_chat(m)})
             return sorted(model.id for model in self._client.models.list())
+        except openai.PermissionDeniedError as exc:
+            if self._catalog:
+                raise LlmError(
+                    "OpenCode запретил просмотр моделей (403). Проверьте право Models → Read."
+                ) from exc
+            raise LlmError(describe_error(exc, self.profile, self._key)) from exc
         except openai.OpenAIError as exc:
             raise LlmError(describe_error(exc, self.profile, self._key)) from exc
 

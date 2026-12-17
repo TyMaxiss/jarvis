@@ -338,7 +338,8 @@ def start_voice(
     index: AppIndex,
     out: Any,
     *,
-    handle_text: Callable[[str, Confirmer | None], Any] | None = None,
+    handle_text: Callable[[str, Confirmer | None, bool], Any] | None = None,
+    cancel_question: Callable[[], None] | None = None,
     hotkeys_paused: threading.Event | None = None,
     live_words: bool = False,
 ) -> VoiceRuntime:
@@ -347,7 +348,8 @@ def start_voice(
     Args:
         status: куда сообщать о состоянии голоса (консоль или окна).
         out: куда писать ход запуска (консоль или окна).
-        handle_text: обработка фразы; по умолчанию — конвейер с голосовым подтверждением.
+        handle_text: обработка фразы с подтверждением и признаком режима диалога.
+        cancel_question: снять вопрос в интерфейсе, если пользователь перебил задачу.
         hotkeys_paused: пока установлено, горячие клавиши не срабатывают.
         live_words: сообщать слова фразы по ходу речи (оверлей окон их показывает).
 
@@ -427,13 +429,26 @@ def start_voice(
                 max_seconds=voice.max_phrase_seconds,
             )
         )
+
+        def dispatch(text: str, conf: Confirmer | None) -> Any:
+            if handle_text is not None:
+                return handle_text(text, conf, loop.live)
+            return pipeline.handle_text(text, "voice", conf, live=loop.live)
+
+        def barge_in() -> None:
+            pipeline.cancel()
+            if cancel_question is not None:
+                cancel_question()
+
         loop = VoiceLoop(
             source=capture,
             vad=SileroVAD(),
             segmenter=segmenter,
             spotter=spotter,
             stt=stt,
-            handle_text=handle_text or (lambda text, conf: pipeline.handle_text(text, "voice", conf)),
+            handle_text=dispatch,
+            on_barge=barge_in,
+            on_live_start=pipeline.forget,
             speech=speech or SilentSpeech(),
             normalizer=normalizer,
             wake_names=config.wake_words,
@@ -443,6 +458,8 @@ def start_voice(
                 stop_confidence=voice.stop_confidence,
                 verify_wake_word=voice.verify_wake_word,
                 followup_seconds=voice.followup_seconds,
+                live_timeout=voice.live_timeout,
+                live_beam_size=config.stt.live_beam_size,
                 listen_timeout=voice.listen_timeout,
                 push_to_talk_mode=voice.push_to_talk_mode,
                 max_phrase_seconds=voice.max_phrase_seconds,
@@ -510,8 +527,8 @@ def describe_llm(config: AppConfig) -> str:
         lines.append(f"! {exc}. Пока ключа нет, на фразы вне команд ответ — «Нейросеть недоступна».")
     if llm.profile == "opencode_zen" and llm.active.model.endswith("-free"):
         lines.append(
-            "! Бесплатные модели OpenCode Zen с сентября 2026 отвечают 403 FreeTierError всем программам,"
-            " кроме самого OpenCode. Если так и будет — выберите llm.profile: deepseek или ollama."
+            "! Бесплатные модели доступны только в OpenCode (403 FreeTierError). "
+            "Для подписки укажите llm.profile: opencode_go."
         )
     return "\n".join(lines) + "\n"
 
@@ -880,13 +897,17 @@ def run_ui(
     controller.startup_issues = [str(issue) for issue in core.loaded.issues]
     confirmer.on_change = controller.overlay.confirming
     status = VoiceStatus(
-        activity, controller.on_voice_state, controller.overlay.command_done, controller.overlay.phrase
+        activity,
+        controller.on_voice_state,
+        controller.overlay.command_done,
+        controller.overlay.phrase,
+        on_live=controller.push_state,
     )
 
-    def handle_voice(text: str, _: Confirmer | None) -> Any:
+    def handle_voice(text: str, _: Confirmer | None, live: bool) -> Any:
         # Голосовая команда подтверждается и голосом, и кнопками в оверлее.
         try:
-            return core.pipeline.handle_text(text, "voice", confirmer.for_source("voice"))
+            return core.pipeline.handle_text(text, "voice", confirmer.for_source("voice"), live=live)
         except Exception:
             # Окна узнают, что команда кончилась (иначе оверлей так и показывал бы «Выполняю…»),
             # а ошибку голосовой цикл запишет в лог и уйдёт в покой.
@@ -897,7 +918,8 @@ def run_ui(
         fetch_voice(config, speech, progress)
         return start_voice(
             config, core.pipeline, core.normalizer, status, speech, core.store, core.index, progress,
-            handle_text=handle_voice, hotkeys_paused=hotkeys_paused, live_words=True,
+            handle_text=handle_voice, cancel_question=confirmer.cancel_all,
+            hotkeys_paused=hotkeys_paused, live_words=True,
         )  # fmt: skip
 
     problem = ""

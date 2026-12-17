@@ -22,6 +22,8 @@ from pydantic import (
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from assistant.llm import opencode
+
 log = logging.getLogger(__name__)
 
 CONFIG_FILE = "config.yaml"
@@ -147,6 +149,7 @@ class VoiceConfig(_Section):
     )
     stop_key: str = Field("ctrl+alt+q", description="Прервать речь ассистента и задачу нейросети")
     followup_seconds: float = Field(5, ge=0, le=60, description="Сколько слушать продолжение без имени")
+    live_timeout: int = Field(60, ge=10, le=600, description="Сколько секунд тишины завершает диалог")
     listen_timeout: float = Field(6, ge=1, le=60, description="Сколько ждать начала речи после активации")
     min_silence_ms: int = Field(700, ge=200, le=3000, description="Пауза, после которой фраза закончена")
     max_phrase_seconds: float = Field(15, ge=2, le=60)
@@ -170,6 +173,7 @@ class SttConfig(_Section):
     device: Literal["auto", "cuda", "cpu"] = "auto"
     compute_type: str = Field("auto", description="auto: float16 на видеокарте, int8 на процессоре")
     beam_size: int = Field(5, ge=1, le=10, description="5 — точнее, 1 — на несколько процентов быстрее")
+    live_beam_size: int = Field(1, ge=1, le=10, description="Ширина поиска Whisper в режиме диалога")
     cpu_threads: int = Field(
         0, ge=0, le=64, description="Потоков на процессоре; 0 — по числу ядер, но не меньше 4"
     )
@@ -231,7 +235,10 @@ class LlmProfile(_Section):
     base_url: str = Field("", description="Адрес API; для anthropic можно не указывать")
     model: str
     api_key_env: str = Field("", description="Переменная в .env с ключом API; пусто — ключ не нужен")
-    vision: bool = Field(False, description="Модель принимает картинки (снимок экрана — этап 5)")
+    vision: bool = Field(
+        default_factory=lambda data: opencode.is_flash(data["base_url"], data["model"]),
+        description="Модель принимает картинки (снимок экрана)",
+    )
     temperature: float | None = Field(
         None, ge=0, le=2, description="Не задана — не передаётся: часть моделей её не принимает"
     )
@@ -300,12 +307,17 @@ DEFAULT_LLM_PROFILES: dict[str, dict[str, Any]] = {
         # reasoning_effort "none" в think=false (docs/api/openai-compatibility в репозитории ollama).
         "extra_body": {"reasoning_effort": "none"},
     },
-    "opencode_zen": {
-        "title": "OpenCode Zen",
-        "base_url": "https://opencode.ai/zen/v1",
-        "model": "deepseek-v4-flash-free",
+    "opencode_go": {
+        "title": "OpenCode Go",
+        "base_url": opencode.GO,
+        "model": opencode.FAST,
         "api_key_env": "OPENCODE_API_KEY",
-        "temperature": 0.3,
+    },
+    "opencode_zen": {
+        "title": "OpenCode Models",
+        "base_url": opencode.MODELS,
+        "model": opencode.ULTRA,
+        "api_key_env": "OPENCODE_API_KEY",
     },
 }
 
@@ -325,6 +337,20 @@ class LlmConfig(_Section):
     history: int = Field(10, ge=0, le=50, description="Сколько последних обменов помнить")
     reset_after: float = Field(300, ge=0, description="Через сколько секунд тишины забыть разговор")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_zen(cls, data: Any) -> Any:
+        # Раньше даже «profile: opencode_zen» без модели означало бесплатный доступ.
+        # Не начинаем тратить баланс, пока пользователь сам не выберет платную модель.
+        if isinstance(data, dict) and data.get("profile") == "opencode_zen":
+            profiles = data.get("profiles") or {}
+            if isinstance(profiles, dict):
+                zen = profiles.get("opencode_zen") or {}
+                if isinstance(zen, dict) and "model" not in zen:
+                    old = {**zen, "model": "deepseek-v4-flash-free"}
+                    return {**data, "profiles": {**profiles, "opencode_zen": old}}
+        return data
+
     @field_validator("profiles", mode="before")
     @classmethod
     def _merge_default_profiles(cls, value: Any) -> Any:
@@ -334,6 +360,11 @@ class LlmConfig(_Section):
         merged = {name: dict(data) for name, data in DEFAULT_LLM_PROFILES.items()}
         for name, data in (value or {}).items():
             merged[name] = {**merged.get(name, {}), **(data or {})}
+        zen = merged["opencode_zen"]
+        if zen["base_url"] in ("https://opencode.ai/zen/v1", "https://opencode.ai/zen/v1/"):
+            zen["base_url"] = opencode.MODELS
+            if zen["title"] == "OpenCode Zen":
+                zen["title"] = "OpenCode Models"
         return merged
 
     @model_validator(mode="after")

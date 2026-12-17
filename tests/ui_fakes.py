@@ -120,6 +120,14 @@ class FakeLoop:
     def __init__(self) -> None:
         self.paused = False
         self.listen_requests = 0
+        self.live = False
+        self.live_timeout = 60
+
+    def set_live_timeout(self, seconds: int) -> None:
+        self.live_timeout = seconds
+
+    def start_live(self) -> None:
+        self.live = True
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused

@@ -71,8 +71,9 @@ export function Overlay({ framed = false }: { framed?: boolean }) {
     const timer = window.setTimeout(apply, wait)
     return () => window.clearTimeout(timer)
   }, [wanted, nextGlass, present, style, glass])
-  if (style === 'orb') return <Orb state={state} level={level} present={present} glass={glass} snap={snap} framed={framed} />
-  return <Pill state={state} level={level} framed={framed} />
+  const dialog = app?.voice.live ?? false
+  if (style === 'orb') return <Orb state={state} dialog={dialog} level={level} present={present} glass={glass} snap={snap} framed={framed} />
+  return <Pill state={state} level={level} framed={framed} dialog={dialog} />
 }
 
 /** Вызывает action через count кадров: к тому времени браузер успел отрисовать прежние изменения. */
@@ -81,13 +82,13 @@ function afterFrames(count: number, action: () => void) {
 }
 
 /** Плашка: значок состояния, две строки и кнопки «Да / Нет». */
-function Pill({ state, level, framed }: { state: OverlayState; level: number; framed: boolean }) {
+function Pill({ state, level, framed, dialog }: { state: OverlayState; level: number; framed: boolean; dialog: boolean }) {
   const [main, sub] = overlayLines(state)
 
   return (
     <div
       // Клик прячет плашку (и итог команды, который она держит), если она не ждёт «Да / Нет».
-      onClick={state.confirm ? undefined : () => void call('overlay_dismiss')}
+      onClick={state.confirm ? undefined : () => void call(dialog ? 'voice_stop' : 'overlay_dismiss')}
       className={cx(
         'flex items-center gap-3.5 bg-surface px-4',
         // В браузере (?mock) окна нет — рисуем его границы сами.
@@ -96,7 +97,9 @@ function Pill({ state, level, framed }: { state: OverlayState; level: number; fr
     >
       <StatusIcon state={state} level={level} />
       <div className="min-w-0 flex-1" aria-live="polite">
-        <div className="truncate text-[14px] leading-5 font-medium">{main}</div>
+        <div className="truncate text-[14px] leading-5 font-medium">
+          {dialog && <span className="mr-2 text-accent">Диалог</span>}{main}
+        </div>
         {sub && <div className="truncate text-[12px] leading-4 text-muted">{sub}</div>}
       </div>
       {state.confirm && (

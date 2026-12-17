@@ -26,6 +26,7 @@ const DOTS = 12
 
 interface Props {
   state: OverlayState
+  dialog?: boolean
   level: number // громкость микрофона 0..1
   present: boolean // окно показано (событие overlay)
   glass?: boolean // окно смешивается с рабочим столом: кольцо и карточка полупрозрачные
@@ -33,7 +34,7 @@ interface Props {
   framed?: boolean // в браузере (?mock) — границы окна пунктиром
 }
 
-export function Orb({ state, level, present, glass = false, snap = false, framed = false }: Props) {
+export function Orb({ state, level, dialog = false, present, glass = false, snap = false, framed = false }: Props) {
   const stage = useRef<HTMLDivElement>(null)
   const voice = !state.confirm && (state.mode === 'listening' || state.mode === 'recognizing')
   useSmoothLevel(stage, voice ? Math.min(1, level * 1.6) : 0)
@@ -83,10 +84,12 @@ export function Orb({ state, level, present, glass = false, snap = false, framed
             </span>
           </span>
         </button>
-        <div className="orb-card" onClick={state.confirm ? undefined : () => void call('overlay_dismiss')}>
+        <div className="orb-card" onClick={state.confirm ? undefined : () => void call(dialog ? 'voice_stop' : 'overlay_dismiss')}>
           <div className="flex items-center gap-3">
             <Badge mode={card.badge} />
-            <div className="min-w-0 flex-1 truncate text-[14px] text-muted">{card.status}</div>
+            <div className="min-w-0 flex-1 truncate text-[14px] text-muted">
+              {dialog && <span className="font-medium text-text">Диалог · </span>}{card.status}
+            </div>
             <Dots state={voice ? 'voice' : card.badge === 'working' ? 'working' : 'still'} />
           </div>
           {state.confirm ? (

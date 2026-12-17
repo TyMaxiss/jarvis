@@ -138,6 +138,8 @@ def test_state_matches_interface(world: SimpleNamespace) -> None:
         "enabled",
         "state",
         "paused",
+        "live",
+        "live_timeout",
         "wake_word",
         "push_to_talk_key",
         "stop_key",
@@ -474,6 +476,20 @@ def test_text_command_runs_in_background(world: SimpleNamespace) -> None:
     assert world.bus.of("recognized")[0] == {"text": "сделай громче", "source": "text"}
     world.controller.send_text("   ")
     assert len(world.bus.of("recognized")) == 1
+
+
+def test_text_uses_live_screen_policy_while_talking(world: SimpleNamespace) -> None:
+    from unittest.mock import patch
+
+    controller = world.controller
+    controller.attach_voice(FakeVoice())
+    with patch.object(world.pipeline, "handle_text", wraps=world.pipeline.handle_text) as handle:
+        controller.voice_live(True)
+        controller._run_text("сделай громче")
+        assert handle.call_args.kwargs["live"] is True
+        controller.voice.loop.live = False
+        controller._run_text("сделай тише")
+        assert handle.call_args.kwargs["live"] is False
 
 
 def test_scenario_runs_by_id(world: SimpleNamespace) -> None:
@@ -958,3 +974,44 @@ def test_busy_reaches_main_window(world: SimpleNamespace) -> None:
         controller.stop()
         thread.join(1)
     assert all(to == ("main",) for kind, _, to in world.bus.events if kind == "busy")
+
+
+def test_opencode_go_and_models_share_key_and_forget_active_client(world: SimpleNamespace) -> None:
+    key = "oc_sk_test1234567890"
+    result = world.controller.llm_save(
+        {"profile": "opencode_zen", "model": "deepseek-v4.1-flash-ultra-fast", "key": key}
+    )
+    assert result["ok"] and key not in str(result)
+    go = next(p for p in result["settings"]["llm"]["profiles"] if p["name"] == "opencode_go")
+    assert go["key_set"] and go["key_hint"] == "••••7890"
+    assert world.controller.llm_save({"profile": "opencode_go", "model": go["model"]})["ok"]
+    assert world.settings.load().llm.active.vision
+    agent = world.pipeline.agent
+    count = len(agent.reconfigured)
+    assert world.controller.llm_forget_key("opencode_zen")["ok"]
+    assert len(agent.reconfigured) == count + 1 and not world.settings.key("OPENCODE_API_KEY")
+
+
+def test_live_session_is_explicit_and_overlay_and_button_stop_it(world: SimpleNamespace) -> None:
+    controller = world.controller
+    voice = FakeVoice()
+    controller.attach_voice(voice)
+    main = Api(controller, "main")
+    overlay = Api(controller, "overlay")
+    world.pipeline.on_stop.append(lambda: setattr(voice.loop, "live", False))
+    main.voice_pause(True)
+    main.voice_live(True)
+    assert not controller.state()["voice"]["live"]
+    main.voice_pause(False)
+    main.voice_live(True)
+    assert controller.state()["voice"]["live"]
+    assert controller.state()["voice"]["live_timeout"] == 60
+    result = controller.save_settings({"voice": {"live_timeout": 90}})
+    assert result["ok"] and not result["restart"] and voice.loop.live_timeout == 90
+    assert not controller.save_settings({"voice": {"live_timeout": 0}})["ok"]
+    for stop in (overlay.voice_stop, overlay.overlay_dismiss, lambda: main.voice_live(False)):
+        main.voice_live(True)
+        assert voice.loop.live
+        stop()
+        assert not voice.loop.live
+    assert len(world.bus.of("stopped")) == 3

@@ -266,6 +266,8 @@ class UiController:
                 "enabled": voice is not None,
                 "state": self._voice_state if voice is not None else "off",
                 "paused": voice is not None and voice.loop.paused,
+                "live": voice is not None and voice.loop.live,
+                "live_timeout": config.voice.live_timeout,
                 "wake_word": voice is not None and voice.wake_word,
                 "push_to_talk_key": config.voice.push_to_talk_key if config.voice.push_to_talk else "",
                 "stop_key": config.voice.stop_key,
@@ -301,6 +303,8 @@ class UiController:
             resolve_api_key(llm.profile, profile)
         except LlmError:
             problem = "Нужен ключ API — вставьте его в настройках"
+        if llm.profile == "opencode_zen" and profile.model.endswith("-free"):
+            problem = "Старая модель недоступна. Для подписки выберите OpenCode Go"
         return {
             "enabled": llm.enabled and self.pipeline.agent is not None,
             "profile": llm.profile,
@@ -483,9 +487,19 @@ class UiController:
         if self.voice is not None:
             self.voice.loop.push_to_talk()
 
+    def voice_live(self, enabled: bool) -> None:
+        """Диалог запускается только по явной команде. Выход прерывает и текущую задачу."""
+        if self.voice is None:
+            return
+        if enabled:
+            if not self.busy() and not self.voice.loop.paused:
+                self.voice.loop.start_live()
+        elif self.voice.loop.live:
+            self.voice_stop()
+
     def voice_stop(self, *, from_overlay: bool = False) -> None:
         """Кнопка «Стоп» или шар. Шар убираем сразу, даже если на нём остался только итог."""
-        if not from_overlay or self.overlay.active or self.busy():
+        if not from_overlay or self.overlay.active or self.busy() or (self.voice and self.voice.loop.live):
             log.info("Стоп кнопкой в окне")
             self.pipeline.stop()
         if from_overlay:
@@ -525,8 +539,11 @@ class UiController:
         self.bus.emit("overlay", {"visible": visible, "glass": glass}, to=["overlay"])
 
     def overlay_dismiss(self) -> None:
-        """Клик по оверлею: спрятать его (и итог команды, который он держит)."""
-        self.overlay.hide_now()
+        """При открытом микрофоне Live нельзя скрыть индикатор, оставив запись включённой."""
+        if self.voice is not None and self.voice.loop.live:
+            self.voice_stop(from_overlay=True)
+        else:
+            self.overlay.hide_now()
 
     def level_meter(self, on: bool) -> None:
         self._meter = on
@@ -559,7 +576,10 @@ class UiController:
     def _run_text(self, phrase: str) -> None:
         self.activity.begin(phrase, "text")
         try:
-            result = self.pipeline.handle_text(phrase, "text", self.confirmer.for_source("text"))
+            voice = self.voice
+            result = self.pipeline.handle_text(
+                phrase, "text", self.confirmer.for_source("text"), live=voice is not None and voice.loop.live
+            )
         except Exception:
             log.exception("Ошибка при выполнении «%s»", phrase)
             self.activity.failed(phrase, "text", "Ошибка — подробности в логе")
@@ -801,6 +821,8 @@ class UiController:
         self.executor.dry_run = self._force_dry_run or config.general.dry_run
         if self.speech is not None:
             self.speech.volume = config.tts.volume
+        if self.voice is not None and config.voice.live_timeout != previous.voice.live_timeout:
+            self.voice.loop.set_live_timeout(config.voice.live_timeout)
         self._apply_llm(config.llm)
         if previous.ui.quick_chat_key != config.ui.quick_chat_key and self.on_chat_key is not None:
             self.on_chat_key(config.ui.quick_chat_key)
@@ -905,9 +927,7 @@ class UiController:
         if not env:
             return self._save_result(False, ["У этого профиля нет ключа"])
         self.store.forget_key(env)
-        agent = self.pipeline.agent
-        if agent is not None and name == llm.profile:
-            agent.reconfigure(llm)  # клиент с прежним ключом больше не нужен
+        self._key_changed(env)  # OpenCode Go и Models используют один ключ
         self.push_state()
         return self._save_result(True, [])
 

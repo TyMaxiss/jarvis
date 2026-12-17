@@ -212,6 +212,8 @@ export interface AppState {
     enabled: boolean
     state: VoiceState
     paused: boolean
+    live: boolean
+    live_timeout: number
     wake_word: boolean
     push_to_talk_key: string
     stop_key: string
@@ -295,6 +297,7 @@ export interface Settings {
     input_device: string
     wake_confidence: number
     followup_seconds: number
+    live_timeout: number
     min_silence_ms: number
     sounds: boolean
   }
@@ -407,6 +410,7 @@ export interface AssistantApi {
   open_tts_key_page(engine: KeyedEngine): Promise<void>
   voice_pause(paused: boolean): Promise<AppState>
   voice_listen(): Promise<void>
+  voice_live(enabled: boolean): Promise<void>
   voice_stop(): Promise<void> // остановить задачу, речь и прослушивание (как Ctrl+Alt+Q)
   send_text(text: string): Promise<void>
   confirm_answer(id: string, yes: boolean): Promise<void>

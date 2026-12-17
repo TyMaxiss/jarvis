@@ -235,7 +235,7 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
             <span className="w-11 text-right text-[12.5px] text-muted tabular-nums">{seconds(voice.min_silence_ms / 1000)}</span>
           </div>
         </Field>
-        <Field label="Слушать продолжение" hint="Сколько ждать следующую команду без имени">
+        <Field label="Слушать продолжение" hint="Сколько ждать следующую команду без имени в обычном режиме">
           <div className="flex w-56 items-center gap-3">
             <Slider
               label="Слушать продолжение"
@@ -246,6 +246,19 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
               onChange={(followup_seconds) => update('voice', { followup_seconds }, 400)}
             />
             <span className="w-11 text-right text-[12.5px] text-muted tabular-nums">{seconds(voice.followup_seconds)}</span>
+          </div>
+        </Field>
+        <Field label="Завершать полу-Live" hint="Сколько ждать следующую реплику в режиме диалога">
+          <div className="flex w-56 items-center gap-3">
+            <Slider
+              label="Завершать полу-Live"
+              min={10}
+              max={600}
+              step={10}
+              value={voice.live_timeout}
+              onChange={(live_timeout) => update('voice', { live_timeout }, 400)}
+            />
+            <span className="w-11 text-right text-[12.5px] text-muted tabular-nums">{seconds(voice.live_timeout)}</span>
           </div>
         </Field>
       </Card>

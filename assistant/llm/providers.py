@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 
 from assistant.config import LlmConfig, LlmProfile
+from assistant.llm import opencode
 from assistant.llm.client import LlmError, create_client
 from assistant.llm.keys import ANTHROPIC, DEEPSEEK, OPENAI
 
@@ -61,11 +62,23 @@ PROVIDERS: dict[str, ProviderInfo] = {
         ),
         base_url_editable=True,
     ),
-    "opencode_zen": ProviderInfo(
-        key_url="https://opencode.ai/zen",
+    "opencode_go": ProviderInfo(
+        models=(opencode.FAST, opencode.FLASH, "deepseek-v4-pro"),
+        key_url="https://opencode.ai/console",
+        key_example="oc_sk_…",
         note=(
-            "Шлюз OpenCode к моделям разных компаний. Бесплатные модели Zen отвечают "
-            "только приложению OpenCode — здесь нужна платная."
+            "По подписке Go. Для голоса попробуйте DeepSeek V4.1 Flash 1214 Fast. "
+            "Go рассчитан на агентов для программирования. Доступ зависит от правил OpenCode. "
+            "Ключ общий с OpenCode Models."
+        ),
+    ),
+    "opencode_zen": ProviderInfo(
+        models=(opencode.ULTRA, opencode.FAST, opencode.FLASH, "deepseek-v4-pro"),
+        key_url="https://opencode.ai/console",
+        key_example="oc_sk_…",
+        note=(
+            "Оплата с баланса за каждый запрос, включая проверку. Раньше сервис назывался Zen. "
+            "Для подписки выберите OpenCode Go. У обоих профилей общий ключ."
         ),
     ),
     CUSTOM_PROFILE: ProviderInfo(
@@ -102,7 +115,7 @@ def build_profile(
         return LlmProfile.model_validate(
             {"title": CUSTOM_TITLE, "base_url": base_url, "model": model, "api_key_env": key_env}
         )
-    data = current.model_dump()
+    data = current.model_dump(exclude_unset=True)
     data["model"] = model
     if base_url and provider_info(name, current).base_url_editable:
         data["base_url"] = base_url

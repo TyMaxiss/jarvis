@@ -121,11 +121,13 @@ class VoiceStatus:
         on_state: Callable[[str], None],
         on_result: Callable[[], None] | None = None,
         on_phrase: Callable[[], None] | None = None,
+        on_live: Callable[[], None] | None = None,
     ) -> None:
         self._activity = activity
         self._on_state = on_state
         self._on_result = on_result
         self._on_phrase = on_phrase
+        self._on_live = on_live
 
     def voice_status(self, state: str, detail: str = "") -> None:
         if state == "recognized":
@@ -134,6 +136,9 @@ class VoiceStatus:
             self._activity.begin(detail, "voice")
         elif state == "partial":
             self._activity.partial(detail)
+        elif state == "live":
+            if self._on_live is not None:
+                self._on_live()
         elif state in VOICE_STATES:
             self._on_state(state)
         elif state == "latency":

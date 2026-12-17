@@ -2,7 +2,7 @@
 
 TTSEngine синтезирует звук, Player проигрывает его, Speaker связывает их: say()
 возвращается сразу, а синтез и воспроизведение идут в фоновых потоках.
-Пока Speaker говорит (speaking=True), голосовой цикл ищет в микрофоне только «стоп».
+В режиме диалога голосовой цикл сверяет звук из микрофона с текущей озвучкой.
 """
 
 from __future__ import annotations
@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
+
+from assistant.audio.echo import Playback
 
 log = logging.getLogger(__name__)
 
@@ -157,6 +159,7 @@ class SpeechQueue:
         self._cond = threading.Condition()
         self._pending = 0
         self._generation = 0
+        self.playback: Playback | None = None  # текущая фраза для фильтра эха в режиме диалога
         self._synth_thread = threading.Thread(target=self._synth_worker, name="tts-synth", daemon=True)
         self._play_thread = threading.Thread(target=self._play_worker, name="tts", daemon=True)
         self._synth_thread.start()
@@ -257,10 +260,13 @@ class SpeechQueue:
                 # а stop() после проверки прервёт уже начатое воспроизведение.
                 self._player.reset()
                 if self._is_current(item) and item.audio is not None and len(item.audio):
-                    self._player.play(np.clip(item.audio * self.volume, -1.0, 1.0), item.samplerate)
+                    audio = np.clip(item.audio * self.volume, -1.0, 1.0)
+                    self.playback = Playback(audio, item.samplerate, time.monotonic(), item.text)
+                    self._player.play(audio, item.samplerate)
             except Exception:
                 log.exception("Ошибка воспроизведения")
             finally:
+                self.playback = None
                 self._done(item)
 
     def _synthesize(self, text: str) -> tuple[np.ndarray, int]:

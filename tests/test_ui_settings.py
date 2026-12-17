@@ -163,6 +163,7 @@ def test_profiles_view_order_keys_and_custom(settings: SettingsStore, environ: d
         "openai",
         "anthropic",
         "ollama",
+        "opencode_go",
         "opencode_zen",
         "custom",
     ]
@@ -186,7 +187,7 @@ def test_settings_view_matches_interface(settings: SettingsStore) -> None:
     assert set(view["general"]) == {"name", "dry_run", "check_updates"}  # autostart добавляет UiController
     assert set(view["voice"]) == {
         "enabled", "wake_word", "push_to_talk", "push_to_talk_key", "push_to_talk_mode", "stop_key",
-        "input_device", "wake_confidence", "followup_seconds", "min_silence_ms", "sounds",
+        "input_device", "wake_confidence", "followup_seconds", "live_timeout", "min_silence_ms", "sounds",
     }  # fmt: skip
     assert set(view["tts"]) == {
         "engine", "piper_voice", "silero_speaker", "edge_voice", "sapi_voice", "openai_voice", "openai_style",

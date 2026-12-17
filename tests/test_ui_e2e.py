@@ -27,14 +27,16 @@ import pytest
 
 from assistant.actions.executor import ActionExecutor
 from assistant.actions.registry import ActionRegistry
+from assistant.audio.vad import SpeechSegmenter
 from assistant.commands.loader import CommandStore
 from assistant.journal import ActionJournal
 from assistant.logging_setup import SecretMasker
 from assistant.nlu.matcher import Matcher
+from assistant.nlu.normalize import Normalizer
 from assistant.pipeline import Pipeline
 from assistant.safety.confirm import StaticConfirmer
 from assistant.safety.policy import SafetyPolicy
-from assistant.ui.activity import Activity, UiSpeaker
+from assistant.ui.activity import Activity, UiSpeaker, VoiceStatus
 from assistant.ui.api import Api
 from assistant.ui.confirm import UiConfirmer
 from assistant.ui.controller import UiController
@@ -42,10 +44,12 @@ from assistant.ui.events import EventBus
 from assistant.ui.settings import SettingsStore
 from assistant.ui.windows import UI_DIST
 from assistant.updates import Release, Updater
+from assistant.voice import VoiceLoop, VoiceSettings
 from tests.conftest import NO_WINDOW, ROOT
 from tests.test_llm_http import delta_chunk, sse
 from tests.test_responses import text_events
-from tests.ui_fakes import FakeAgent, FakeVolume
+from tests.ui_fakes import FakeAgent, FakeVoice, FakeVolume
+from tests.voice_fakes import FakeSpeech, FakeSTT, FakeVAD, silence
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("JARVIS_UI_E2E") != "1", reason="включается через JARVIS_UI_E2E=1"
@@ -80,10 +84,12 @@ class FakeOpenAI:
                 if self.path == "/v1/responses":
                     body = sse(text_events("Готово"))
                 else:
-                    body = sse([
-                        delta_chunk({"role": "assistant", "content": "Готово"}),
-                        delta_chunk({}, finish="stop"),
-                    ])
+                    body = sse(
+                        [
+                            delta_chunk({"role": "assistant", "content": "Готово"}),
+                            delta_chunk({}, finish="stop"),
+                        ]
+                    )
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(body)))
@@ -210,6 +216,7 @@ def test_interface_with_real_python(
     if node is None:
         pytest.skip("нет Node.js")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
     commands = tmp_path / "commands"  # редактор пишет в my.yaml — не в папку репозитория
     shutil.copytree(ROOT / "commands", commands)
     store = CommandStore(commands, "my.yaml", registry)
@@ -244,9 +251,34 @@ def test_interface_with_real_python(
     pipeline.on_command_step = lambda n, total, step: activity.step(n, total, step.action, step.text, step.ok)
     host = BridgeHost()
     controller.host = host
-    # Без микрофона: подаём состояние слушания и отслеживаем реальный путь остановки через конвейер.
-    monkeypatch.setattr(controller, "voice_listen", lambda: controller.on_voice_state("listening"))
-    pipeline.on_stop.append(lambda: controller.on_voice_state("idle"))
+
+    # Настоящий голосовой цикл и события оверлея. Пока пользователь нажимает кнопки, звука нет.
+    class EmptyMicrophone:
+        def read(self, timeout: float):
+            threading.Event().wait(min(0.032, timeout))
+            return silence(32)
+
+        def flush(self) -> None:
+            pass
+
+    voice = FakeVoice()
+    loop = VoiceLoop(
+        source=EmptyMicrophone(),
+        vad=FakeVAD(),
+        segmenter=SpeechSegmenter(),
+        spotter=None,
+        stt=FakeSTT({}),
+        handle_text=lambda text, conf: None,
+        speech=FakeSpeech(),
+        normalizer=Normalizer(),
+        settings=VoiceSettings(),
+        on_stop=pipeline.stop,
+        status=VoiceStatus(activity, controller.on_voice_state, on_live=controller.push_state),
+    )
+    voice.loop = loop  # type: ignore[assignment]
+    pipeline.on_stop.append(loop.interrupt)
+    controller.attach_voice(voice)
+    loop.start()
     bridge = serve_bridge(controller, host)
     shots = Path(os.environ.get("JARVIS_UI_E2E_SHOTS") or tmp_path / "shots")
     shots.mkdir(parents=True, exist_ok=True)
@@ -257,6 +289,7 @@ def test_interface_with_real_python(
             capture_output=True, text=True, timeout=120, encoding="utf-8",
         )  # fmt: skip
     finally:
+        loop.close()
         bridge.shutdown()
         bus.close()
     assert run.returncode == 0, run.stderr
@@ -265,7 +298,10 @@ def test_interface_with_real_python(
     assert report["errors"] == [], report["errors"]
 
     # Главная: состояние пришло из Python.
-    assert "голос" in results["heading"].lower() and results["llmCard"] == "DeepSeek"
+    assert "Жду" in results["heading"] and results["llmCard"] == "DeepSeek"
+    assert results["go"] == "deepseek-v4.1-flash-fast"
+    assert results["paid"] == "deepseek-v4.1-flash-ultra-fast"
+    assert results["live"] and not results["afterStop"]
     # Две проверки связи с инструментом — через Chat Completions и через Responses.
     check, astra = fake_openai.requests
     assert fake_openai.headers[0]["authorization"] == f"Bearer {KEY}"

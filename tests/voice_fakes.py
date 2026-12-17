@@ -50,9 +50,11 @@ class FakeSTT:
     def __init__(self, script: dict[int, str]) -> None:
         self.script = script
         self.calls: list[int] = []
+        self.beams: list[int | None] = []
         self.speech_ms: list[int] = []
 
-    def transcribe(self, audio: np.ndarray) -> Transcript:
+    def transcribe(self, audio: np.ndarray, beam_size: int | None = None) -> Transcript:
+        self.beams.append(beam_size)
         self.speech_ms.append(int(np.count_nonzero(audio)) * 1000 // SAMPLE_RATE)
         values = Counter(int(v) for v in audio[::BLOCK_SIZE] if v)
         if not values:

@@ -112,6 +112,10 @@ class Api:
         self._controller.voice_listen()
 
     @_logged
+    def voice_live(self, enabled: bool) -> None:
+        self._controller.voice_live(bool(enabled))
+
+    @_logged
     def voice_stop(self) -> None:
         self._controller.voice_stop(from_overlay=self._window == "overlay")
 

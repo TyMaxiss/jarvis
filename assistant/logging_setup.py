@@ -12,7 +12,7 @@ from pathlib import Path
 # Переменные окружения с такими именами считаются секретами.
 _SECRET_ENV_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)", re.IGNORECASE)
 # Похожие на ключи строки маскируются, даже если их нет в окружении.
-_KEY_LIKE_RE = re.compile(r"\b(sk|pk|rk)-[A-Za-z0-9_\-]{16,}\b")
+_KEY_LIKE_RE = re.compile(r"\b(?:(?:sk|pk|rk)-|oc_sk_)[A-Za-z0-9_\-]{16,}\b")
 _MIN_SECRET_LEN = 6
 _MASK = "***"
 

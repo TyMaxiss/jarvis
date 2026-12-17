@@ -32,6 +32,12 @@ try {
 
   // Настройки: ChatGPT с ключом — проверка связи и сохранение.
   await main.getByRole('button', { name: 'Настройки' }).click()
+  await main.getByRole('radio', { name: /OpenCode Go/ }).click()
+  results.go = await main.getByLabel('Модель', { exact: true }).inputValue()
+  await main.getByRole('combobox', { name: 'Модель', exact: true }).scrollIntoViewIfNeeded()
+  await main.screenshot({ path: `${shots}/e2e-go.png` })
+  await main.getByRole('radio', { name: /OpenCode Models/ }).click()
+  results.paid = await main.getByLabel('Модель', { exact: true }).inputValue()
   await main.getByRole('radio', { name: /ChatGPT/ }).click()
   await main.getByLabel('Ключ API').fill(key)
   await main.getByRole('button', { name: 'Проверить', exact: true }).click()
@@ -63,6 +69,18 @@ try {
   await orb.click()
   results.orbStop = await overlay.getByText('Остановлено', { exact: true }).first().innerText({ timeout: 5000 })
   await overlay.locator('.orb-present').waitFor({ state: 'detached', timeout: 5000 })
+
+  // С главной включаем диалог. Клик по сфере должен выключить и сам режим.
+  await main.getByRole('button', { name: 'Главная' }).click()
+  await main.getByRole('button', { name: 'Начать диалог' }).click()
+  await main.getByRole('button', { name: 'Завершить диалог' }).waitFor({ timeout: 5000 })
+  await overlay.locator('.orb-present').waitFor({ timeout: 5000 })
+  await overlay.getByText('Диалог ·', { exact: true }).waitFor({ timeout: 5000 })
+  results.live = await main.evaluate(async () => (await window.pywebview.api.get_state()).voice.live)
+  await main.screenshot({ path: `${shots}/e2e-live.png` })
+  await orb.click()
+  await main.getByRole('button', { name: 'Начать диалог' }).waitFor({ timeout: 5000 })
+  results.afterStop = await main.evaluate(async () => (await window.pywebview.api.get_state()).voice.live)
 
   // Быстрый чат: команда выполняется конвейером, ход приходит событиями.
   const chat = await open('chat', { width: 620, height: 400 })

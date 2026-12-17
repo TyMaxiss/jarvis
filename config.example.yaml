@@ -57,6 +57,7 @@ voice:
   push_to_talk_mode: press       # press — нажать и говорить (конец по паузе), hold — говорить, удерживая клавиши
   stop_key: ctrl+alt+q           # прервать речь ассистента и задачу нейросети
   followup_seconds: 5            # сколько секунд после ответа слушать продолжение без имени
+  live_timeout: 60               # полу-Live завершается после стольких секунд тишины (10–600)
   listen_timeout: 6              # сколько секунд ждать начала фразы после активации
   min_silence_ms: 700            # пауза, после которой фраза считается законченной
   max_phrase_seconds: 15
@@ -76,6 +77,7 @@ stt:
   device: auto                   # auto, cuda или cpu
   compute_type: auto             # auto: float16 на видеокарте, int8 на процессоре
   beam_size: 5                   # 5 — точнее, 1 — на несколько процентов быстрее
+  live_beam_size: 1              # быстрый поиск Whisper в полу-Live, для точности можно вернуть 5
   cpu_threads: 0                 # потоков для распознавания на процессоре; 0 — по числу ядер, но не меньше 4
   download_dir: models/whisper
   prompt_app_names: 30           # сколько названий программ подсказывать распознавателю
@@ -103,7 +105,7 @@ tts:
 
 llm:
   enabled: true                  # false — фразы, которых нет среди команд, в нейросеть не уходят
-  profile: deepseek              # deepseek, openai (ChatGPT), anthropic (Claude), ollama, opencode_zen или свой
+  profile: deepseek              # deepseek, openai, anthropic, ollama, opencode_go, opencode_zen или свой
   max_steps: 15                  # сколько раз агент может обратиться к нейросети за одну задачу
   timeout: 120                   # лимит на всю задачу, секунды
   request_timeout: 30            # лимит на один запрос, секунды
@@ -143,12 +145,16 @@ llm:
       model: qwen3:8b                      # с картинками — например qwen2.5vl, и тогда vision: true
       temperature: 0.3
       extra_body: {reasoning_effort: none}  # без «размышлений» — быстрее
-    opencode_zen:
-      title: OpenCode Zen
-      base_url: https://opencode.ai/zen/v1
-      model: deepseek-v4-flash-free
+    opencode_go:                           # подписка Go
+      title: OpenCode Go
+      base_url: https://opencode.ai/inference/go/openai/v1
+      model: deepseek-v4.1-flash-fast      # DeepSeek V4.1 Flash 1214 Fast
       api_key_env: OPENCODE_API_KEY
-      temperature: 0.3
+    opencode_zen:                          # OpenCode Models, оплата с баланса за каждый запрос
+      title: OpenCode Models
+      base_url: https://opencode.ai/inference/openai/v1
+      model: deepseek-v4.1-flash-ultra-fast
+      api_key_env: OPENCODE_API_KEY
 
 ui:
   enabled: true                  # false — консольный режим без окон (как на этапах 1–3)

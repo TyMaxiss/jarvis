@@ -149,7 +149,9 @@ class StubAgent:
         self.calls: list[tuple[str, object]] = []
         self.forgotten = False
 
-    def run(self, text: str, *, confirmer: object, cancel: object, on_step: object, request: str) -> object:
+    def run(
+        self, text: str, *, confirmer: object, cancel: object, on_step: object, request: str, live: bool
+    ) -> object:
         self.calls.append((text, cancel))
         return self.result
 
@@ -282,7 +284,14 @@ def test_stop_does_not_wait_for_running_task(tmp_path: Path) -> None:
 
     class SlowAgent(StubAgent):
         def run(
-            self, text: str, *, confirmer: object, cancel: threading.Event, on_step: object, request: str
+            self,
+            text: str,
+            *,
+            confirmer: object,
+            cancel: threading.Event,
+            on_step: object,
+            request: str,
+            live: bool,
         ) -> object:  # type: ignore[override]
             from assistant.llm.agent import AgentResult, AgentStatus
 
@@ -321,7 +330,14 @@ def test_stop_cancels_phrases_waiting_in_queue(tmp_path: Path) -> None:
 
     class SlowAgent(StubAgent):
         def run(
-            self, text: str, *, confirmer: object, cancel: threading.Event, on_step: object, request: str
+            self,
+            text: str,
+            *,
+            confirmer: object,
+            cancel: threading.Event,
+            on_step: object,
+            request: str,
+            live: bool,
         ) -> object:  # type: ignore[override]
             from assistant.llm.agent import AgentResult, AgentStatus
 

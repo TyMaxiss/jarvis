@@ -124,6 +124,11 @@ class SpeechSegmenter:
         """Сейчас идёт фраза."""
         return self._in_speech
 
+    @property
+    def speech_ms(self) -> int:
+        """Длительность речевых блоков текущей фразы без пауз."""
+        return self._speech_blocks * BLOCK_MS
+
     def current_audio(self) -> np.ndarray:
         """Звук текущей (ещё не законченной) фразы."""
         return np.concatenate(self._buffer) if self._buffer else np.zeros(0, dtype=np.int16)
@@ -157,7 +162,7 @@ class SpeechSegmenter:
 
     def _finish(self, truncated: bool) -> SegmentEvent:
         """Завершает фразу: короткий всплеск — шум, иначе — готовая фраза."""
-        speech_ms = self._speech_blocks * BLOCK_MS
+        speech_ms = self.speech_ms
         span_ms = (len(self._buffer) - self._start_block - self._silence_blocks) * BLOCK_MS
         # Хвост тишины не нужен распознавателю — оставляем ~200 мс.
         keep_tail = max(0, self._silence_blocks - 200 // BLOCK_MS)

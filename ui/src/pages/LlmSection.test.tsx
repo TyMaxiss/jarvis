@@ -114,3 +114,38 @@ describe('keyPlaceholder', () => {
     expect(keyPlaceholder({ ...claude, key_example: '' })).toBe('Вставьте ключ')
   })
 })
+
+describe('OpenCode', () => {
+  it('показывает Fast в подписке и Ultra Fast с оплатой за запрос', async () => {
+    call.mockResolvedValue({ ok: true, ms: 310 })
+    renderSection()
+    fireEvent.click(screen.getByRole('radio', { name: /OpenCode Go/ }))
+    expect(screen.getByRole('option', { name: 'DeepSeek V4.1 Flash 1214 Fast' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /Ultra Fast/ })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Ключ API'), { target: { value: 'oc_sk_test' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Проверить' })))
+    expect(call).toHaveBeenCalledWith('llm_test', {
+      profile: 'opencode_go',
+      model: 'deepseek-v4.1-flash-fast',
+      key: 'oc_sk_test',
+      base_url: '',
+    })
+    fireEvent.click(screen.getByRole('radio', { name: /OpenCode Models/ }))
+    expect(screen.getByRole('option', { name: /1214 Ultra Fast/ })).toBeTruthy()
+    expect((screen.getByLabelText('Модель') as HTMLSelectElement).value).toBe('deepseek-v4.1-flash-ultra-fast')
+    expect(screen.getByText('оплата с баланса')).toBeTruthy()
+  })
+
+  it('сверяет рекомендации с каталогом текущего ключа и оставляет выбор пользователю', async () => {
+    call.mockResolvedValue({ ok: true, models: ['deepseek-v4.1-flash', 'new-model'] })
+    renderSection()
+    fireEvent.click(screen.getByRole('radio', { name: /OpenCode Go/ }))
+    fireEvent.change(screen.getByLabelText('Ключ API'), { target: { value: 'oc_sk_first' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Загрузить список моделей с сервера' })))
+    expect(screen.getByText(/В каталоге по этому ключу/)).toBeTruthy()
+    expect((screen.getByLabelText('Модель') as HTMLSelectElement).value).toBe('deepseek-v4.1-flash-fast')
+    expect(screen.getByRole('option', { name: 'new-model' })).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Ключ API'), { target: { value: 'oc_sk_second' } })
+    expect(screen.queryByRole('option', { name: 'new-model' })).toBeNull()
+  })
+})

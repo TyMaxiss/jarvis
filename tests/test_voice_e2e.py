@@ -739,3 +739,39 @@ def test_assistant_speech_does_not_stop_itself(any_piper: PiperTTS, vosk_model: 
     # Ответ ассистента в микрофоне (колонки) — его голос, без пользователя — его не прерывает.
     stopped, heard = stop_heard(say(any_piper, ECHO_REPLY), stop_spotter(vosk_model))
     assert not stopped, describe_heard(heard)
+
+
+def test_live_two_turns_with_barge_in(reference_piper: PiperTTS, vosk_model: object, stt: WhisperSTT) -> None:
+    """Две настоящие фразы без имени. Вторая начинается, пока ещё звучит первый ответ."""
+    audio = np.concatenate(
+        [
+            gap(0.7),
+            say(reference_piper, "Сделай громче."),
+            gap(1.0),
+            say(reference_piper, "Который час?"),
+            gap(1.0),
+        ]
+    )
+    speaker = FakeSpeech(speak_blocks=400)
+    heard: list[str] = []
+
+    def handle(text: str, conf: Any) -> None:
+        heard.append(text)
+        speaker.say("Длинный ответ.")
+
+    loop = VoiceLoop(
+        source=ArraySource(audio),
+        vad=SileroVAD(),
+        segmenter=SpeechSegmenter(),
+        spotter=None,
+        stt=stt,
+        handle_text=handle,
+        speech=speaker,
+        normalizer=NORMALIZER,
+        settings=VoiceSettings(followup_seconds=0),
+        stop_spotter=stop_spotter(vosk_model),
+    )
+    loop.start_live()
+    loop.run(stop_when_exhausted=True)
+    log.warning("Полу-Live без повторения имени: %s", heard)
+    assert len(heard) == 2 and speaker.stops and loop.live
