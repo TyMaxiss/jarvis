@@ -741,6 +741,26 @@ def test_assistant_speech_does_not_stop_itself(any_piper: PiperTTS, vosk_model: 
     assert not stopped, describe_heard(heard)
 
 
+def test_spoken_live_command(reference_piper: PiperTTS, stt: WhisperSTT) -> None:
+    """Произнесённая после нажатия кнопки фраза включает Live до обращения к модели."""
+    audio = np.concatenate([gap(0.55), say(reference_piper, "Включи режим диалога."), gap(1.2)])
+    handled: list[str] = []
+    loop = VoiceLoop(
+        source=ArraySource(audio),
+        vad=SileroVAD(),
+        segmenter=SpeechSegmenter(),
+        spotter=None,
+        stt=stt,
+        handle_text=lambda text, conf: handled.append(text),
+        speech=FakeSpeech(),
+        normalizer=NORMALIZER,
+        settings=VoiceSettings(wake_word=False, followup_seconds=0),
+    )
+    loop.push_to_talk()
+    loop.run(stop_when_exhausted=True)
+    assert loop.live and not handled, handled
+
+
 def test_live_two_turns_with_barge_in(reference_piper: PiperTTS, vosk_model: object, stt: WhisperSTT) -> None:
     """Две настоящие фразы без имени. Вторая начинается, пока ещё звучит первый ответ."""
     audio = np.concatenate(
@@ -773,7 +793,7 @@ def test_live_two_turns_with_barge_in(reference_piper: PiperTTS, vosk_model: obj
     )
     loop.start_live()
     loop.run(stop_when_exhausted=True)
-    log.warning("Полу-Live без повторения имени: %s", heard)
+    log.warning("Live режим без повторения имени: %s", heard)
     assert len(heard) == 2 and speaker.stops and loop.live
 
 

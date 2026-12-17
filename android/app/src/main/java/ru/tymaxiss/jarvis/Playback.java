@@ -29,8 +29,17 @@ final class Playback implements AutoCloseable {
     }
 
     void play(GeneratedAudio audio) {
+        play(audio, 1f);
+    }
+
+    void play(GeneratedAudio audio, float volume) {
         float[] samples = audio.getSamples();
         if (cancelled) return;
+        if (volume != 1f) {
+            for (int i = 0; i < samples.length; i++) {
+                samples[i] = Math.max(-1f, Math.min(1f, samples[i] * volume));
+            }
+        }
         if (samples.length == 0) throw new IllegalStateException("Empty Piper output");
         int rate = audio.getSampleRate();
         AudioTrack next = new AudioTrack.Builder()

@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.k2fsa.sherpa.onnx.GeneratedAudio;
 
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -51,6 +52,44 @@ public class VoiceTest {
             playback.awaitEnd();
             assertTrue(playback.cancelled());
             assertTrue("Waited for cancelled audio", SystemClock.elapsedRealtime() - start < 3000);
+        }
+    }
+
+    @Test public void muteInterruptsPendingRemoteVoiceWithoutWaitingForServer() throws Exception {
+        Instrumentation test = InstrumentationRegistry.getInstrumentation();
+        Speech speech = new Speech(test.getTargetContext(), () -> {});
+        CountDownLatch requested = new CountDownLatch(1);
+        CountDownLatch next = new CountDownLatch(1);
+        AtomicInteger acks = new AtomicInteger();
+        RemoteVoice remote = new RemoteVoice(71, part -> requested.countDown());
+        try {
+            test.runOnMainSync(() -> speech.say("Ответ", 1f, 1f, remote, acks::incrementAndGet));
+            assertTrue(requested.await(10, TimeUnit.SECONDS));
+            JSONObject late = new JSONObject().put("utterance", 71).put("part", 0).put("fallback", "Поздно");
+            test.runOnMainSync(() -> {
+                speech.stop();
+                speech.audio(late);
+                speech.say("...", next::countDown);
+            });
+            assertTrue(next.await(10, TimeUnit.SECONDS));
+            assertEquals(1, acks.get());
+        } finally {
+            test.runOnMainSync(speech::close);
+        }
+    }
+
+    @Test public void remoteVoiceRejectsInvalidSizesAndReportsOnlyUnspokenText() throws Exception {
+        try (Playback playback = new Playback()) {
+            RemoteVoice remote = new RemoteVoice(33, part -> {});
+            remote.receive(new JSONObject().put("utterance", 12).put("part", 0).put("fallback", "Не тот ответ"));
+            remote.receive(new JSONObject().put("utterance", 33).put("part", 0).put("fallback", "Остаток"));
+            assertEquals("Остаток", remote.play(playback, 1f));
+            remote.receive(new JSONObject().put("utterance", 33).put("part", 0)
+                    .put("hz", 24000).put("frames", Integer.MAX_VALUE));
+            assertThrows(java.io.IOException.class, () -> remote.play(playback, 1f));
+            remote.receive(new JSONObject().put("utterance", 33).put("part", 0)
+                    .put("hz", 24000).put("frames", 15).put("pcm", "AQ==").put("end", true));
+            assertThrows(java.io.IOException.class, () -> remote.play(playback, 1f));
         }
     }
 

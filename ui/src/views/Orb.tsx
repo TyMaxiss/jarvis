@@ -88,7 +88,7 @@ export function Orb({ state, level, dialog = false, present, glass = false, snap
           <div className="flex items-center gap-3">
             <Badge mode={card.badge} />
             <div className="min-w-0 flex-1 truncate text-[14px] text-muted">
-              {dialog && <span className="font-medium text-text">Диалог · </span>}{card.status}
+              {dialog && <span className="font-medium text-text">Live · </span>}{card.status}
             </div>
             <Dots state={voice ? 'voice' : card.badge === 'working' ? 'working' : 'still'} />
           </div>

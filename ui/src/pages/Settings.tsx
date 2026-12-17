@@ -10,12 +10,13 @@ import {
   Monitor,
   Play,
   RotateCw,
+  Save,
   ShieldCheck,
   Sparkles,
   Trash2,
   Volume2,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { HotkeyInput, LevelMeter, Segmented, Swatches } from '../components/controls'
 import { Button, Card, CardTitle, cx, Field, IconButton, inputClass, Select, Slider, TextInput, Toggle } from '../components/ui'
 import { call } from '../lib/bridge'
@@ -29,7 +30,7 @@ import type {
   TtsKey,
   UpdateState,
 } from '../lib/types'
-import { LlmSection } from './LlmSection'
+import { LlmSection, type PendingSave } from './LlmSection'
 import { UpdatesCard } from './Updates'
 
 type Section = 'general' | 'voice' | 'stt' | 'tts' | 'ui'
@@ -39,7 +40,9 @@ function useSettings() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [restart, setRestart] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
-  const timers = useRef(new Map<string, number>())
+  const timers = useRef(new Map<string, { id: number; flush: () => void }>())
+  const writes = useRef(Promise.resolve())
+  const pending = useRef(new Map<string, { patch: SettingsPatch; error?: string }>())
 
   useEffect(() => {
     void call('get_settings').then((loaded) => {
@@ -49,69 +52,103 @@ function useSettings() {
     })
   }, [])
 
-  const apply = useCallback((result: SaveResult | undefined) => {
-    if (!result) return
-    if (result.ok) {
-      setErrors([])
-      if (result.restart) setRestart(true)
-    } else {
-      setErrors(result.errors)
-      if (result.settings) setSettings(result.settings)
-    }
+  // Сохранение ключа или профиля не должно откатывать ползунки, пока идёт запись.
+  const applyProfile = useCallback(({ llm, tts_keys }: Settings) => {
+    setSettings((prev) => prev && { ...prev, llm, tts_keys })
   }, [])
+
+  // Записываем по порядку. Успех одного поля не скрывает ошибку другого.
+  const enqueue = useCallback((key: string, patch: SettingsPatch) => {
+    pending.current.set(key, { patch })
+    writes.current = writes.current.then(async () => {
+      const result = await call('save_settings', patch)
+      if (result?.ok && result.restart) setRestart(true)
+      const current = pending.current.get(key)
+      if (current?.patch !== patch) return
+      if (result?.ok) pending.current.delete(key)
+      else current.error = result?.errors.join(' ') || 'Не удалось сохранить настройки'
+      setErrors([...pending.current.values()].flatMap((item) => item.error ? [item.error] : []))
+    })
+  }, [])
+
+  const flush = useCallback(async () => {
+    for (const entry of timers.current.values()) entry.flush()
+    for (const [key, entry] of pending.current) {
+      if (entry.error) enqueue(key, entry.patch)
+    }
+    await writes.current
+    return pending.current.size === 0
+  }, [enqueue])
 
   const update = useCallback(
     <K extends Section>(section: K, values: Partial<Settings[K]>, delay = 0) => {
       setSettings((prev) => prev && { ...prev, [section]: { ...prev[section], ...values } })
       const key = `${section}:${Object.keys(values).join(',')}`
-      window.clearTimeout(timers.current.get(key))
-      timers.current.set(
-        key,
-        window.setTimeout(() => {
-          void call('save_settings', { [section]: values } as SettingsPatch).then(apply)
-        }, delay),
-      )
+      window.clearTimeout(timers.current.get(key)?.id)
+      const commit = () => {
+        window.clearTimeout(timers.current.get(key)?.id)
+        timers.current.delete(key)
+        enqueue(key, { [section]: values } as SettingsPatch)
+      }
+      if (!delay) commit()
+      else timers.current.set(key, { id: window.setTimeout(commit, delay), flush: commit })
     },
-    [apply],
+    [enqueue],
   )
 
-  return { settings, setSettings, update, apply, restart, errors }
+  return { settings, setSettings, update, applyProfile, restart, errors, enqueue, flush }
 }
 
 /** Настройки; updates — состояние обновлений из AppState (раздел «Обновления»). */
 export function SettingsPage({ updates }: { updates: UpdateState }) {
-  const { settings, setSettings, update, apply, restart, errors } = useSettings()
+  const { settings, setSettings, update, applyProfile, restart, errors, enqueue, flush } = useSettings()
+  const profile = useRef<PendingSave>(null)
+  const voiceKey = useRef<PendingSave>(null)
+  const [saving, setSaving] = useState(false)
+  const [problem, setProblem] = useState('')
+  const [saved, setSaved] = useState(false)
+  useEffect(() => {
+    if (!saved) return
+    const id = window.setTimeout(() => setSaved(false), 2500)
+    return () => window.clearTimeout(id)
+  }, [saved])
+  const save = async (relaunch = false) => {
+    if (saving) return
+    setSaved(false)
+    setProblem('')
+    setSaving(true)
+    try {
+      if (!(await flush())) return
+      const model = profile.current
+      const key = voiceKey.current
+      if (model?.busy || key?.busy) return setProblem('Дождитесь окончания текущей операции')
+      if (model?.keyEnv && model.keyEnv === key?.keyEnv) {
+        return setProblem('Ключ OpenAI указан дважды. Оставьте его в одном поле.')
+      }
+      const error = (await model?.save()) || (await key?.save())
+      if (error) return setProblem(error)
+      if (relaunch) await call('restart')
+      else setSaved(true)
+    } finally {
+      setSaving(false)
+    }
+  }
   if (!settings) return null
   const { voice, stt, tts, ui, general } = settings
   const seconds = (value: number) => `${value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} с`
 
-  return (
+  const warning = problem || errors.join(' ')
+  const content = (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 p-7">
       <h1 className="font-display text-[22px] font-semibold tracking-tight">Настройки</h1>
 
-      {restart && (
-        <div className="animate-fade-up flex items-center gap-3 rounded-card border border-accent/30 bg-accent/10 px-4 py-3 text-[13px]">
-          <RotateCw size={16} className="shrink-0 text-accent" />
-          <span className="flex-1">Часть изменений вступит в силу после перезапуска ассистента.</span>
-          <Button variant="primary" onClick={() => void call('restart')}>
-            Перезапустить
-          </Button>
-        </div>
-      )}
-      {errors.length > 0 && (
-        <div role="alert" className="rounded-card border border-danger/30 bg-danger/10 px-4 py-3 text-[13px] text-danger">
-          {errors.map((error) => (
-            <div key={error}>{error}</div>
-          ))}
-        </div>
-      )}
-
       <LlmSection
+        pendingSave={profile}
         settings={settings}
-        onSettings={setSettings}
+        onSettings={applyProfile}
         onEnabled={(enabled) => {
           setSettings({ ...settings, llm: { ...settings.llm, enabled } })
-          void call('save_settings', { llm: { enabled } }).then(apply)
+          enqueue('llm:enabled', { llm: { enabled } })
         }}
       />
 
@@ -248,10 +285,10 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
             <span className="w-11 text-right text-[12.5px] text-muted tabular-nums">{seconds(voice.followup_seconds)}</span>
           </div>
         </Field>
-        <Field label="Завершать полу-Live" hint="Сколько ждать следующую реплику в режиме диалога">
+        <Field label="Завершать Live режим" hint="Сколько ждать следующую реплику">
           <div className="flex w-56 items-center gap-3">
             <Slider
-              label="Завершать полу-Live"
+              label="Завершать Live режим"
               min={10}
               max={600}
               step={10}
@@ -358,12 +395,13 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
         {(tts.engine === 'openai' || tts.engine === 'yandex') && (
           <Field label={tts.engine === 'openai' ? 'Ключ OpenAI' : 'Ключ Yandex Cloud'} hint={keyHint(tts.engine)} stacked>
             <VoiceKey
+              pendingSave={voiceKey}
               key={tts.engine}
               engine={tts.engine}
               info={settings.tts_keys[tts.engine]}
               onResult={(result) => {
-                apply(result)
-                if (result?.ok && result.settings) setSettings(result.settings)
+                setProblem(result?.ok ? '' : result?.errors.join(' ') || 'Не удалось сохранить ключ голоса')
+                if (result?.ok && result.settings) applyProfile(result.settings)
               }}
             />
           </Field>
@@ -483,6 +521,46 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
       </p>
     </div>
   )
+  const clearResult = () => {
+    setSaved(false)
+    setProblem('')
+  }
+  return (
+    <>
+      <div
+        className="min-h-0 flex-1 overflow-y-auto"
+        role="region"
+        aria-label="Параметры Джарвиса"
+        onChangeCapture={clearResult}
+        onClickCapture={clearResult}
+      >
+        {content}
+      </div>
+      <footer className="shrink-0 border-t border-line bg-surface shadow-[0_-4px_18px_#00000008]">
+        <div className="mx-auto flex max-w-3xl items-center gap-2 px-7 py-3">
+          <div className="min-w-0 flex-1 pr-2 text-[12.5px] text-muted" aria-live="polite">
+            {warning ? (
+              <p role="alert" className="max-h-20 overflow-y-auto break-words text-danger">{warning}</p>
+            ) : saved ? (
+              <p className="text-ok">Изменения сохранены</p>
+            ) : restart ? (
+              <p>Часть настроек применится после перезапуска.</p>
+            ) : (
+              <p>Основные настройки сохраняются автоматически.</p>
+            )}
+          </div>
+          {restart && (
+            <Button icon={<RotateCw size={15} />} disabled={saving} onClick={() => void save(true)}>
+              Перезапустить
+            </Button>
+          )}
+          <Button variant="primary" icon={<Save size={15} />} busy={saving} onClick={() => void save()}>
+            Сохранить
+          </Button>
+        </div>
+      </footer>
+    </>
+  )
 }
 
 /** Поле имени: сохраняется по Enter или при уходе с поля, а не на каждую букву. */
@@ -572,10 +650,12 @@ export function voiceKeyPlaceholder(engine: KeyedEngine, info: TtsKey): string {
  * на OpenAI, не сохранится как ключ OpenAI.
  */
 function VoiceKey({
+  pendingSave,
   engine,
   info,
   onResult,
 }: {
+  pendingSave: Ref<PendingSave>
   engine: KeyedEngine
   info: TtsKey
   onResult: (result: SaveResult | undefined) => void
@@ -589,10 +669,19 @@ function VoiceKey({
       const result = await action()
       if (result?.ok) setDraft('')
       onResult(result)
+      return result?.ok ? '' : result?.errors.join(' ') || 'Не удалось сохранить ключ голоса'
     } finally {
       setBusy(false)
     }
   }
+  useImperativeHandle(pendingSave, () => ({
+    busy,
+    keyEnv: draft.trim() ? (engine === 'openai' ? 'OPENAI_API_KEY' : 'YANDEX_API_KEY') : '',
+    async save() {
+      if (!draft.trim()) return ''
+      return run(() => call('tts_save_key', engine, draft.trim()))
+    },
+  }))
   return (
     <div className="flex w-full items-center gap-2">
       <div className="relative flex-1">

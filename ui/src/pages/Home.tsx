@@ -76,7 +76,7 @@ function Hero({ state }: { state: AppState }) {
           <h1 className="font-display text-[22px] font-semibold tracking-tight">{voiceLabel(state)}</h1>
           {voice.live ? (
             <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
-              Чтобы выйти, скажите «стоп» или нажмите <Keys value={voice.stop_key} />. Без новых реплик диалог завершится через{' '}
+              Чтобы выйти, скажите «стоп» или нажмите <Keys value={voice.stop_key} />. Без новых реплик Live режим выключится через{' '}
               {durationText(voice.live_timeout)}.
             </p>
           ) : voice.enabled ? (
@@ -117,7 +117,7 @@ function Hero({ state }: { state: AppState }) {
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-[14px] font-semibold">
               <AudioLines size={17} className="text-accent" />
-              Полу-Live
+              Live режим
               {voice.live && <Badge tone="ok">Микрофон включён</Badge>}
             </div>
             <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
@@ -131,11 +131,11 @@ function Hero({ state }: { state: AppState }) {
             variant={voice.live ? 'danger' : 'primary'}
             icon={voice.live ? <Square size={13} fill="currentColor" /> : <AudioLines size={16} />}
             aria-pressed={voice.live}
-            title={voice.live ? 'Остановить голос и завершить диалог' : 'Можно сказать «Включи режим диалога»'}
+            title={voice.live ? 'Остановить голос и выключить Live режим' : 'Скажите «Включи режим диалога» или «Включи лайв режим»'}
             disabled={!voice.live && (voice.paused || working || state.busy || voice.state === 'capturing' || voice.state === 'holding')}
             onClick={() => void call('voice_live', !voice.live)}
           >
-            {voice.live ? 'Завершить диалог' : 'Начать диалог'}
+            {voice.live ? 'Выключить Live' : 'Включить Live'}
           </Button>
         </div>
       )}

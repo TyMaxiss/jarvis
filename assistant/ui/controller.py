@@ -206,6 +206,9 @@ class UiController:
         self.host: WindowHost | None = None
         self.phone: PhoneServer | None = None
         self.prepare_phone: Callable[[], None] | None = None
+        self._phone_lock = threading.Lock()
+        self._cancel_restore = threading.Event()
+        self._phone_problem = ""
         self.voice: VoiceHandle | None = None
         self.voice_loading = False  # голос ещё загружается (Whisper — несколько секунд)
         self.voice_problem = ""
@@ -445,6 +448,37 @@ class UiController:
 
     # --- Голос -----------------------------------------------------------------------
 
+    def start_phone(self) -> None:
+        """При старте ждём голос и сохранённый LAN-адрес. Другую сеть сами не выбираем."""
+        address = self.config.general.phone_address
+        if self.phone is not None and address:
+            self._background(self._restore_phone, address, name="phone-restore")
+
+    def _restore_phone(self, address: str) -> None:
+        phone = self.phone
+        if phone is None:
+            return
+        try:
+            while not self._cancel_restore.is_set():
+                if not self.voice_loading and any(
+                    a["address"] == address for a in phone.status()["addresses"]
+                ):
+                    if self.prepare_phone is not None:
+                        self.prepare_phone()
+                    with self._phone_lock:
+                        if self._cancel_restore.is_set() or self._stopped.is_set() or phone.enabled:
+                            return
+                        phone.enable(address)
+                    self.push_state()
+                    return
+                self._cancel_restore.wait(1)
+        except Exception as exc:
+            if not self._cancel_restore.is_set():
+                log.warning("Не удалось восстановить доступ с телефона", exc_info=True)
+                self._phone_problem = (
+                    str(exc) if isinstance(exc, ValueError) else "Не удалось восстановить доступ"
+                )
+
     def phone_control(self, action: str, address: str = "") -> dict[str, Any] | None:
         """QR выдаём в ответ на нажатие в главном окне, не в общих событиях и настройках."""
         phone = self.phone
@@ -452,23 +486,40 @@ class UiController:
             return None
 
         def status() -> dict[str, Any]:
-            return {**phone.status(), "confirm_actions": self.config.general.confirm_phone_actions}
+            result = phone.status()
+            result["confirm_actions"] = self.config.general.confirm_phone_actions
+            result["saved_address"] = self.config.general.phone_address
+            if self._phone_problem and not result["enabled"]:
+                result["error"] = self._phone_problem
+            return result
 
         try:
             image = ""
             if action == "enable":
                 if self.prepare_phone is not None:
                     self.prepare_phone()
-                if not self._stopped.is_set():
-                    phone.enable(address)
-            elif action == "disable":
-                phone.disable()
+                with self._phone_lock:
+                    if not self._stopped.is_set():
+                        self._cancel_restore.set()
+                        phone.enable(address)
+                        try:
+                            self._apply(self.store.set_phone_address(address))
+                        except Exception:
+                            phone.disable()
+                            raise
+                        self._phone_problem = ""
+            elif action in ("disable", "forget"):
+                self._cancel_restore.set()
+                with self._phone_lock:
+                    phone.disable(forget=action == "forget")
+                    self._phone_problem = ""
+                    if self.config.general.phone_address:
+                        self._apply(self.store.set_phone_address(""))
             elif action in ("ask", "direct"):
-                if phone.enabled:
-                    raise ValueError("Чтобы изменить подтверждения, сначала отключите доступ с телефона")
-                self._apply(self.store.set_phone_confirmation(action == "ask"))
-            elif action == "forget":
-                phone.disable(forget=True)
+                with self._phone_lock:
+                    if phone.enabled or self.config.general.phone_address:
+                        raise ValueError("Чтобы изменить подтверждения, сначала отключите доступ с телефона")
+                    self._apply(self.store.set_phone_confirmation(action == "ask"))
             elif action == "qr":
                 image = phone.issue_qr()
             elif action == "cancel":
@@ -483,7 +534,7 @@ class UiController:
             if image:
                 result["qr"] = image
             return result
-        except ValueError as exc:
+        except (ValueError, SettingsError) as exc:
             return {**status(), "error": str(exc)}
         except Exception:
             log.exception("Не удалось изменить доступ с телефона")
@@ -1188,8 +1239,10 @@ class UiController:
     def stop(self) -> None:
         """Останавливает фоновые потоки контроллера (окна уже закрыты)."""
         self._stopped.set()
+        self._cancel_restore.set()
         if self.phone is not None:
-            self.phone.disable()
+            with self._phone_lock:
+                self.phone.disable()  # Выход из программы сохраняет выбор на следующий запуск.
         if self.alarms is not None:
             self.alarms.stop()
 

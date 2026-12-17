@@ -57,7 +57,11 @@ final class Piper implements AutoCloseable {
     }
 
     GeneratedAudio generate(String sentence) {
-        return tts.generate(sentence, 0, 1f);
+        return generate(sentence, 1f);
+    }
+
+    GeneratedAudio generate(String sentence, float speed) {
+        return tts.generate(sentence, 0, speed);
     }
 
     @Override public void close() {

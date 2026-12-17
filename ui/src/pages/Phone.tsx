@@ -42,10 +42,10 @@ function usePhone() {
     }
   }, [run])
   useEffect(() => {
-    if (!phone?.enabled || busy) return
+    if ((!phone?.enabled && !phone?.saved_address) || busy) return
     const id = window.setInterval(() => void run('status'), 1000)
     return () => window.clearInterval(id)
-  }, [busy, phone?.enabled, run])
+  }, [busy, phone?.enabled, phone?.saved_address, run])
   return { phone, busy, enabling: pending === 'enable', error, run }
 }
 
@@ -54,7 +54,9 @@ export function PhonePage() {
   const [selected, setSelected] = useState('')
   const [removing, setRemoving] = useState(false)
   const address = phone?.address || phone?.addresses.find((item) => item.address === selected)?.address || phone?.addresses[0]?.address
-  const label = phone?.connected ? 'Телефон подключён' : phone?.enabled ? 'Доступ включён' : 'Доступ выключен'
+  const restoring = Boolean(phone?.saved_address && !phone.enabled)
+  const label = phone?.connected ? 'Телефон подключён' : phone?.enabled ? 'Доступ включён'
+    : restoring && !error ? 'Восстанавливаю доступ' : 'Доступ выключен'
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 p-7">
       <div className="flex items-center justify-between gap-4">
@@ -68,7 +70,15 @@ export function PhonePage() {
         <CardTitle icon={<Wifi size={17} />} title="Подключение по локальной сети"
           action={phone && <Badge tone={phone.enabled ? 'ok' : 'neutral'}>{label}</Badge>} />
         {phone && <>
-          {phone.enabled ? (
+          {restoring ? (
+            <div className="flex items-center gap-4">
+              <p className="flex-1 text-[13px] leading-relaxed">
+                {error ? 'Сохранённый адрес ПК' : 'Жду готовности распознавания речи и адреса'} {phone.saved_address}.
+                Чтобы выбрать другой адрес, отключите доступ и включите его заново.
+              </p>
+              <Button disabled={busy} onClick={() => void run('disable')}>Отключить доступ</Button>
+            </div>
+          ) : phone.enabled ? (
             <div className="flex flex-wrap items-center gap-2">
               <div className="mr-auto flex items-center gap-3">
                 <span className="rounded-xl bg-accent/10 p-2.5 text-accent"><Smartphone size={22} /></span>
@@ -105,20 +115,25 @@ export function PhonePage() {
               </div>
               <p className="mt-3 text-[12.5px] text-muted">
                 {enabling ? 'Готовлю распознавание речи на ПК. Первая загрузка модели может занять несколько минут.' :
-                  'После перезапуска Джарвиса доступ снова выключится.'}
+                  'После перезапуска Джарвис восстановит доступ на выбранном адресе. Кнопка «Отключить доступ» отменит это.'}
               </p>
             </>
           )}
+          {phone.enabled && (
+            <p className="mt-3 text-[12.5px] text-muted">
+              После перезапуска Джарвис восстановит доступ на {phone.address}.
+            </p>
+          )}
           <div className="mt-4 flex items-center gap-4 border-t border-line pt-4">
             <div className="flex-1">
-              {!phone.enabled && <p className="mb-1 text-sm font-medium">Подтверждать рискованные действия</p>}
+              {!phone.enabled && !restoring && <p className="mb-1 text-sm font-medium">Подтверждать рискованные действия</p>}
               <p className="text-[12.5px] leading-relaxed text-muted">
                 {phone.confirm_actions
                   ? 'Перед рискованным действием Джарвис попросит подтвердить его на телефоне.'
                   : 'Команды с телефона и шаги нейросети выполняются сразу, включая выключение ПК, перезапись файлов и команды PowerShell.'}
               </p>
             </div>
-            {!phone.enabled && <Toggle label="Подтверждать рискованные действия" checked={phone.confirm_actions}
+            {!phone.enabled && !restoring && <Toggle label="Подтверждать рискованные действия" checked={phone.confirm_actions}
               disabled={busy} onChange={(ask) => void run(ask ? 'ask' : 'direct')} />}
           </div>
           {phone.qr && (
@@ -178,14 +193,14 @@ export function PhonePage() {
           <p className="text-[13px] leading-relaxed">Нажмите на сферу в приложении и скажите одну фразу. После паузы запись завершится.</p>
         </Card>
         <Card>
-          <CardTitle icon={<AudioLines size={16} />} title="Полу-Live" />
+          <CardTitle icon={<AudioLines size={16} />} title="Live режим" />
           <p className="text-[13px] leading-relaxed">Говорите без имени и перебивайте ответ. Для остановки скажите «стоп» или нажмите на сферу.</p>
         </Card>
       </div>
       <p className="flex items-start gap-2.5 text-[12.5px] leading-relaxed text-muted">
         <ShieldCheck size={16} className="mt-0.5 shrink-0" />
-        Звук передаётся по защищённому соединению и распознаётся на ПК. Текст вне локальных команд
-        получит выбранная модель, в том числе облачная. Экран передаётся только по вашей просьбе.
+        Речь распознаётся на ПК. Текст вне локальных команд получит выбранная модель, экран — только по просьбе.
+        Телефон использует голос из настроек ПК. При выборе облачного голоса текст ответа получит сервис озвучки.
       </p>
     </div>
   )

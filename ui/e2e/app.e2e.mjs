@@ -41,12 +41,13 @@ try {
   await main.screenshot({ path: `${shots}/e2e-phone.png` })
   await main.getByRole('button', { name: 'Включить доступ', exact: true }).click()
   await main.getByRole('button', { name: 'Показать QR-код', exact: true }).click()
+  results.savedAddress = await main.evaluate(async () => (await window.pywebview.api.phone_control('status')).saved_address)
   const qr = main.getByRole('img', { name: 'Одноразовый QR-код для привязки телефона' })
   await qr.waitFor()
   results.phoneQR = await qr.evaluate((img) => img.complete && img.naturalWidth >= 200)
   await main.screenshot({ path: `${shots}/e2e-phone-qr.png` })
   await sidebar.getByRole('button', { name: 'Главная' }).click()
-  await main.getByRole('button', { name: 'Начать диалог' }).waitFor()
+  await main.getByRole('button', { name: 'Включить Live' }).waitFor()
   await phone.getByTitle('Доступ с телефона включён').waitFor()
   await main.waitForFunction(async () => !(await window.pywebview.api.phone_control('status')).seconds)
   results.phoneCancelled = true
@@ -61,6 +62,9 @@ try {
 
   // Настройки: ChatGPT с ключом — проверка связи и сохранение.
   await main.getByRole('button', { name: 'Настройки' }).click()
+  const saveSettings = main.getByRole('button', { name: 'Сохранить', exact: true })
+  await saveSettings.waitFor()
+  const top = await saveSettings.boundingBox()
   await main.getByRole('radio', { name: /OpenCode Go/ }).click()
   results.phoneInSettings = await main.getByRole('button', { name: 'Включить доступ' }).count()
   results.go = await main.getByLabel('Модель', { exact: true }).inputValue()
@@ -84,6 +88,27 @@ try {
   results.keyPlaceholder = await main.getByLabel('Ключ API').getAttribute('placeholder')
   await main.screenshot({ path: `${shots}/e2e-settings.png` })
 
+  // Сохранение после прокрутки, в том числе в самом маленьком окне Windows.
+  const settings = main.getByRole('region', { name: 'Параметры Джарвиса' })
+  await main.getByRole('radio', { name: 'OpenAI', exact: true }).click()
+  await main.getByRole('combobox', { name: 'Голос OpenAI' }).selectOption('marin')
+  await main.getByRole('textbox', { name: 'Манера речи' }).fill('Говори спокойно.')
+  await saveSettings.click()
+  await main.getByText('Изменения сохранены', { exact: true }).waitFor()
+  await main.getByRole('button', { name: 'Перезапустить', exact: true }).waitFor()
+  const middle = await saveSettings.boundingBox()
+  await main.screenshot({ path: `${shots}/e2e-save-voice.png` })
+  await main.setViewportSize({ width: 880, height: 600 })
+  await settings.evaluate(el => { el.scrollTop = el.scrollHeight })
+  const bottom = await saveSettings.boundingBox()
+  const area = await settings.boundingBox()
+  results.pinnedSave = top.y === middle.y && top.x === middle.x && bottom.y + bottom.height <= 600 &&
+    bottom.x + bottom.width <= 880 && bottom.y >= area.y + area.height &&
+    await settings.evaluate(el => el.scrollTop > 1000 && el.scrollWidth <= el.clientWidth)
+  await saveSettings.click()
+  await main.screenshot({ path: `${shots}/e2e-save-bottom.png` })
+  await main.setViewportSize({ width: 1100, height: 760 })
+
   // Тема сохраняется в config.yaml и сразу применяется.
   await main.getByRole('radio', { name: 'Светлая' }).click()
   await main.waitForFunction(() => document.documentElement.dataset.theme === 'light')
@@ -100,16 +125,16 @@ try {
   results.orbStop = await overlay.getByText('Остановлено', { exact: true }).first().innerText({ timeout: 5000 })
   await overlay.locator('.orb-present').waitFor({ state: 'detached', timeout: 5000 })
 
-  // С главной включаем диалог. Клик по сфере должен выключить и сам режим.
+  // С главной включаем Live режим. Клик по сфере должен выключить и сам режим.
   await main.getByRole('button', { name: 'Главная' }).click()
-  await main.getByRole('button', { name: 'Начать диалог' }).click()
-  await main.getByRole('button', { name: 'Завершить диалог' }).waitFor({ timeout: 5000 })
+  await main.getByRole('button', { name: 'Включить Live' }).click()
+  await main.getByRole('button', { name: 'Выключить Live' }).waitFor({ timeout: 5000 })
   await overlay.locator('.orb-present').waitFor({ timeout: 5000 })
-  await overlay.getByText('Диалог ·', { exact: true }).waitFor({ timeout: 5000 })
+  await overlay.getByText('Live ·', { exact: true }).waitFor({ timeout: 5000 })
   results.live = await main.evaluate(async () => (await window.pywebview.api.get_state()).voice.live)
   await main.screenshot({ path: `${shots}/e2e-live.png` })
   await orb.click()
-  await main.getByRole('button', { name: 'Начать диалог' }).waitFor({ timeout: 5000 })
+  await main.getByRole('button', { name: 'Включить Live' }).waitFor({ timeout: 5000 })
   results.afterStop = await main.evaluate(async () => (await window.pywebview.api.get_state()).voice.live)
 
   // Быстрый чат: команда выполняется конвейером, ход приходит событиями.

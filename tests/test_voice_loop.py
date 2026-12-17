@@ -871,7 +871,17 @@ def test_live_button_allows_multiple_turns_and_stops_after_silence() -> None:
     assert h.loop.state is VoiceState.IDLE and not h.loop.live
 
 
-def test_live_start_by_name_end_by_voice_and_ordinary_mode_returns() -> None:
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("Включи лайв режим", "Выключи лайв режим"),
+        ("Включи Live режим", "Выключи Live режим"),
+        ("Включи режим лайв", "Выключи режим Live"),
+        ("Включи режим диалога", "Заверши диалог"),
+        ("Включи полулайв", "Выключи полу лайв"),
+    ],
+)
+def test_live_start_by_name_end_by_voice_and_ordinary_mode_returns(start: str, end: str) -> None:
     audio = np.concatenate(
         [
             speech(WAKE, 320),
@@ -889,7 +899,7 @@ def test_live_start_by_name_end_by_voice_and_ordinary_mode_returns() -> None:
         ]
     )
     h = Harness(audio)
-    h.stt.script = {**SCRIPT, 6001: "Джарвис, включи режим диалога!", 6002: "Заверши диалог."}
+    h.stt.script = {**SCRIPT, 6001: f"Джарвис, {start}!", 6002: f"{end}."}
     h.run()
     assert h.handled == ["Сделай громче.", "Открой ютуб."]
     assert h.stopped.is_set() and not h.loop.live

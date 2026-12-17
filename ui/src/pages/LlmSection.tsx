@@ -2,7 +2,7 @@
 // Ключ уходит в Python только при проверке или сохранении и пишется в .env; обратно приходит лишь «••••3f2a».
 
 import { CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useImperativeHandle, useState, type Ref } from 'react'
 import { Button, Card, CardTitle, IconButton, TextInput, Toggle, cx, inputClass } from '../components/ui'
 import { call } from '../lib/bridge'
 import { formatMs } from '../lib/format'
@@ -41,11 +41,19 @@ export function missingField(profile: LlmProfileInfo, draft: Draft): string {
   return ''
 }
 
+export interface PendingSave {
+  busy: boolean
+  keyEnv: string
+  save: () => Promise<string>
+}
+
 export function LlmSection({
+  pendingSave,
   settings,
   onSettings,
   onEnabled,
 }: {
+  pendingSave?: Ref<PendingSave>
   settings: Settings
   onSettings: (settings: Settings) => void
   onEnabled: (enabled: boolean) => void
@@ -123,8 +131,11 @@ export function LlmSection({
   const save = async () => {
     setStatus({ kind: 'busy', action: 'save' })
     const result = await call('llm_save', request())
-    if (!result) return setStatus({ kind: 'error', text: 'Не удалось связаться с ассистентом' })
-    if (!result.ok || !result.settings) return setStatus({ kind: 'error', text: result.errors.join('; ') })
+    if (!result?.ok || !result.settings) {
+      const text = result?.errors.join(' ') || 'Не удалось сохранить профиль нейросети'
+      setStatus({ kind: 'error', text })
+      return text
+    }
     onSettings(result.settings)
     if (draft.key) clearModels()
     setDrafts((prev) => {
@@ -135,7 +146,19 @@ export function LlmSection({
     setShowKey(false)
     const saved = result.settings.llm.profiles.find((item) => item.name === profile.name)
     setStatus({ kind: 'ok', text: `Сохранено. Отвечает ${saved?.title ?? profile.title} · ${saved?.model ?? draft.model}` })
+    return ''
   }
+
+  useImperativeHandle(pendingSave, () => ({
+    busy,
+    keyEnv: draft.key.trim() ? profile.key_env : '',
+    async save() {
+      // Просто просмотр карточки другого сервиса не должен менять активную нейросеть.
+      if (!drafts[profile.name] || !dirty) return ''
+      if (missing) return `${profile.title}. ${missing}`
+      return save()
+    },
+  }))
 
   const forgetKey = async () => {
     setStatus({ kind: 'busy', action: 'forget' })
@@ -343,7 +366,7 @@ export function LlmSection({
             busy={status.kind === 'busy' && status.action === 'save'}
             onClick={() => void save()}
           >
-            {active ? 'Сохранить' : `Использовать ${profile.title}`}
+            {active ? 'Сохранить профиль' : `Использовать ${profile.title}`}
           </Button>
           <StatusLine status={status} hint={missing} />
         </div>

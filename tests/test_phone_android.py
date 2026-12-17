@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,11 +32,42 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     local = SimpleNamespace(name="loop", address="127.0.0.1", accepts=lambda peer: peer == "127.0.0.1")
     monkeypatch.setattr(server, "interfaces", lambda: [local])
     cfg = AppConfig()
+    cfg.tts.engine = "openai"
+    cfg.tts.openai_voice = "marin"
+    cfg.tts.rate = 1.15
+    cfg.tts.volume = 0.6
+    # Настоящий OpenAITTS с локальной заменой только HTTP-клиента. Два пакета PCM.
+    calls: list[dict[str, Any]] = []
+
+    def synth(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        samples = (np.sin(2 * np.pi * 440 * np.arange(24000) / 24000) * 1200).astype("<i2")
+        return SimpleNamespace(read=samples.tobytes)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-phone-only")
+    monkeypatch.setattr(
+        "openai.OpenAI",
+        lambda **kw: SimpleNamespace(audio=SimpleNamespace(speech=SimpleNamespace(create=synth))),
+    )
     gate = Access()
-    stt = FakeSTT({5211: "Громкость на сорок", 5212: "Который час?", 5214: "Выключи компьютер"})
-    counter = 0
+    stt = FakeSTT(
+        {
+            5211: "Громкость на сорок",
+            5212: "Который час?",
+            5214: "Выключи компьютер",
+            5215: "Включи режим диалога",
+        }
+    )
+    counter: dict[int, int] = {}
+    parts: list[int] = []
     played: list[int] = []
     sessions: list[PhoneSession] = []
+    monkeypatch.setattr(server.socket, "gethostname", lambda: f"Jarvis-{len(sessions)}")
+
+    def restart() -> None:
+        # Как при перезапуске приложения Windows, с тем же адресом, портом и привязкой.
+        host.disable()
+        host.enable(local.address)
 
     def make(send: Any) -> PhoneSession:
         session = PhoneSession(
@@ -44,22 +76,26 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         sessions.append(session)
         if len(sessions) == 1:
             # Эмулятор отдаёт тишину. Дожидаемся настоящих кадров AudioRecord от приложения
-            # и подставляем тестовую речь. Во втором соединении тестовый PCM генерирует сам Android.
+            # и подставляем тестовую речь. В последнем соединении тестовый PCM генерирует сам Android.
             receive = session.audio
             control = session.control
 
             def record_playback(message: dict[str, Any]) -> None:
+                if message["type"] == "audio":
+                    parts.append(message["part"])
                 if message["type"] == "played":
                     played.append(message["utterance"])
                 control(message)
+                if message["type"] == "stop" and message["id"] == 4:
+                    threading.Thread(target=restart, daemon=True).start()
 
             monkeypatch.setattr(session, "control", record_playback)
 
             def audio(turn: int, pcm: bytes) -> None:
-                nonlocal counter
-                counter += 1
-                if counter == 3:
-                    for part in blocks(np.concatenate([speech(5212, 736), silence(850)])):
+                counter[turn] = counter.get(turn, 0) + 1
+                if counter[turn] == 3 and turn in (1, 2, 3):
+                    utterance = {1: 5212, 2: 5211, 3: 5215}[turn]
+                    for part in blocks(np.concatenate([speech(utterance, 736), silence(850)])):
                         receive(turn, part.tobytes())
                 else:
                     receive(turn, pcm)
@@ -93,11 +129,14 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
             timeout=930,
         )
         assert "OK (1 test)" in result.stdout, result.stdout + result.stderr
-        assert counter >= 3
-        assert played == [1]
+        assert all(counter[turn] >= 3 for turn in (1, 2, 3))
+        assert played == [1, 2]
+        assert parts == [0, 1]
+        assert len(calls) == 1 and calls[0]["input"] == "Сейчас 12:00"
+        assert calls[0]["voice"] == "marin" and calls[0]["speed"] == 1.15
         assert wait_until(lambda: not host.status()["connected"])
-        assert len(sessions) == 2
+        assert len(sessions) == 3 and not sessions[1].active
         # В тестовом наборе «выключи компьютер» помечено confirm: true и вызывает безопасный get_time.
-        assert actions == ["time", "volume:40", "time", "time"] and not speaker.said
+        assert actions == ["time", "volume:40", "volume:40", "time", "time"] and not speaker.said
     finally:
         host.disable(forget=True)

@@ -181,13 +181,11 @@ def create_speech(config: AppConfig, out: TextIO) -> SpeechQueue | None:
     а выбранный скачивает fetch_voice при запуске голоса.
     """
     from assistant.models import piper_voice_ready, silero_runtime
-    from assistant.tts.edge_tts import EdgeTTS
-    from assistant.tts.openai_tts import openai_engine
+    from assistant.tts.engines import configured_engine
     from assistant.tts.piper_tts import PiperTTS
     from assistant.tts.player import SoundDevicePlayer
     from assistant.tts.sapi_tts import SapiTTS
     from assistant.tts.silero_tts import silero_engine
-    from assistant.tts.yandex_tts import YandexTTS
 
     tts = config.tts
     sapi = SapiTTS(tts.sapi_voice, tts.rate) if sys.platform == "win32" else None
@@ -207,12 +205,8 @@ def create_speech(config: AppConfig, out: TextIO) -> SpeechQueue | None:
         chosen = piper
         if piper is None and not piper_voice_ready(voice):
             out.write("Голос Piper скачаю при запуске голоса, а пока говорю голосом Windows (SAPI).\n")
-    elif tts.engine == "edge":
-        chosen = EdgeTTS(tts.edge_voice, tts.rate)
-    elif tts.engine == "openai":
-        chosen = openai_engine(tts)
-    elif tts.engine == "yandex":
-        chosen = YandexTTS(tts.yandex_voice, tts.rate)
+    elif tts.engine in ("edge", "openai", "yandex"):
+        chosen = configured_engine(config)
     elif tts.engine == "silero":
         if silero_runtime()[0] and config.resolve(tts.silero_model).is_file():
             silero = silero_engine(config)
@@ -913,9 +907,11 @@ def run_ui(
                 raise ValueError("Дождитесь загрузки голоса на ПК")
             if phone_stt is None:
                 model = WhisperSTT(
-                    config.stt, config.resolve(config.stt.download_dir),
+                    config.stt,
+                    config.resolve(config.stt.download_dir),
                     whisper_prompt(config, core.store, core.index),
-                    out=log_writer, fetch_cuda=cuda_fetcher(log_writer),
+                    out=log_writer,
+                    fetch_cuda=cuda_fetcher(log_writer),
                 )
                 try:
                     model.load()
@@ -934,8 +930,14 @@ def run_ui(
         if recognizer is None:
             raise RuntimeError("Распознавание речи ещё не готово")
         return PhoneSession(
-            send, lambda: controller.config, core.pipeline, speaker, phone_agent, recognizer,
+            send,
+            lambda: controller.config,
+            core.pipeline,
+            speaker,
+            phone_agent,
+            recognizer,
             on_result=lambda result: activity.finish(result, "phone"),
+            desktop_engine=speech.engine if speech is not None else None,
         )
 
     controller.phone = PhoneServer(Access(config.resolve("phone.dat")), phone_session)

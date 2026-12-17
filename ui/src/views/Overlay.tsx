@@ -98,7 +98,7 @@ function Pill({ state, level, framed, dialog }: { state: OverlayState; level: nu
       <StatusIcon state={state} level={level} />
       <div className="min-w-0 flex-1" aria-live="polite">
         <div className="truncate text-[14px] leading-5 font-medium">
-          {dialog && <span className="mr-2 text-accent">Диалог</span>}{main}
+          {dialog && <span className="mr-2 text-accent">Live</span>}{main}
         </div>
         {sub && <div className="truncate text-[12px] leading-4 text-muted">{sub}</div>}
       </div>

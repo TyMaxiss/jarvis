@@ -206,6 +206,14 @@ class SettingsStore:
 
         return self._write(change)
 
+    def set_phone_address(self, address: str) -> AppConfig:
+        """Адрес успешно запущенного сервера. Пустая строка отключает восстановление."""
+
+        def change(data: CommentedMap) -> None:
+            _section(data, "general")["phone_address"] = address
+
+        return self._write(change)
+
     def set_phone_confirmation(self, enabled: bool) -> AppConfig:
         """Настройка доступна только через вкладку «Телефон» в главном окне."""
 

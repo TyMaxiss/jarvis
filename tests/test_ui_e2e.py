@@ -307,6 +307,7 @@ def test_interface_with_real_python(
     # Главная: состояние пришло из Python.
     assert "Жду" in results["heading"] and results["llmCard"] == "DeepSeek"
     assert results["phoneQR"] and results["phoneCancelled"] and results["phoneDirect"]
+    assert results["savedAddress"] == "127.0.0.1"
     assert not results["phoneOnHome"] and not results["phoneInSettings"]
     assert results["go"] == "deepseek-v4.1-flash-fast"
     assert results["paid"] == "deepseek-v4.1-flash-ultra-fast"
@@ -324,6 +325,13 @@ def test_interface_with_real_python(
     saved = settings.load()
     assert saved.llm.profile == "openai" and saved.ui.theme == "light"
     assert saved.general.confirm_phone_actions
+    assert saved.general.phone_address == ""
+    assert results["pinnedSave"]
+    assert (saved.tts.engine, saved.tts.openai_voice, saved.tts.openai_style) == (
+        "openai",
+        "marin",
+        "Говори спокойно.",
+    )
     assert saved.llm.active.model == "gpt-6.3-astra"
     assert results["saved"] == "Сохранено. Отвечает ChatGPT · gpt-6.3-astra"
     assert "сейчас" in results["chatgptTile"] and "ключ сохранён" in results["chatgptTile"]

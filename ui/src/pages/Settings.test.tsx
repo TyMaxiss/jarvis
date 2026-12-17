@@ -27,6 +27,91 @@ async function renderPage() {
 }
 
 describe('SettingsPage', () => {
+  it('общая кнопка сразу записывает последнее значение ползунка и ключ выбранного голоса', async () => {
+    await renderPage()
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'OpenAI' })) })
+    const key = screen.getByLabelText('Ключ голоса') as HTMLInputElement
+    fireEvent.change(key, { target: { value: 'sk-test-1234abcd' } })
+    const slider = screen.getByRole('slider', { name: 'Скорость речи' })
+    for (const value of ['1.1', '1.2']) fireEvent.change(slider, { target: { value } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Сохранить' })) })
+    expect(call).toHaveBeenCalledWith('save_settings', { tts: { rate: 1.2 } })
+    expect(call).not.toHaveBeenCalledWith('save_settings', { tts: { rate: 1.1 } })
+    expect(call).toHaveBeenCalledWith('tts_save_key', 'openai', 'sk-test-1234abcd')
+    expect(key.value).toBe('')
+    expect(screen.getByText('Изменения сохранены')).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Сохранить' })) })
+    expect(call.mock.calls.filter(([action]) => action === 'tts_save_key')).toHaveLength(1)
+  })
+
+  it('общая кнопка сохраняет изменённый профиль, просмотр чужой карточки ничего не переключает', async () => {
+    await renderPage()
+    const save = screen.getByRole('button', { name: 'Сохранить' })
+    fireEvent.click(screen.getByRole('radio', { name: /ChatGPT/ }))
+    await act(async () => { fireEvent.click(save) })
+    expect(call.mock.calls.some(([name]) => name === 'llm_save')).toBe(false)
+    fireEvent.change(screen.getByLabelText('Ключ API'), { target: { value: 'sk-profile-test-7777' } })
+    await act(async () => { fireEvent.click(save) })
+    expect(call).toHaveBeenCalledWith('llm_save', expect.objectContaining({ profile: 'openai', key: 'sk-profile-test-7777' }))
+    expect((screen.getByLabelText('Ключ API') as HTMLInputElement).value).toBe('')
+  })
+
+  it('предупреждает о двух разных ключах OpenAI без перезаписи', async () => {
+    await renderPage()
+    fireEvent.click(screen.getByRole('radio', { name: /ChatGPT/ }))
+    fireEvent.change(screen.getByLabelText('Ключ API'), { target: { value: 'sk-profile-test-3333' } })
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'OpenAI' })) })
+    fireEvent.change(screen.getByLabelText('Ключ голоса'), { target: { value: 'sk-voice-test-5555' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Сохранить' })) })
+    expect(screen.getByText(/Ключ OpenAI указан дважды/)).toBeTruthy()
+    expect(call.mock.calls.filter(([action]) => ['llm_save', 'tts_save_key'].includes(action))).toHaveLength(0)
+  })
+
+  it('перезапуск ждёт записи, при ошибке остаётся в настройках', async () => {
+    const original = api.get_settings
+    api.get_settings = async () => ({ ...await original(), restart_pending: true })
+    await renderPage()
+    const restart = screen.getByRole('button', { name: 'Перезапустить' })
+    const slider = screen.getByRole('slider', { name: 'Громкость голоса' })
+    const write = api.save_settings
+    api.save_settings = async () => ({ ok: false, errors: ['Ошибка записи'], restart: false, settings: null })
+    fireEvent.change(slider, { target: { value: '0.5' } })
+    await act(async () => { fireEvent.click(restart) })
+    expect(call).not.toHaveBeenCalledWith('restart')
+    expect(screen.getByRole('alert').textContent).toContain('Ошибка записи')
+    expect(screen.queryByText('Изменения сохранены')).toBeNull()
+    let written = false
+    api.save_settings = async patch => {
+      const result = await write(patch)
+      written = true
+      return result
+    }
+    api.restart = async () => { expect(written).toBe(true) }
+    fireEvent.change(slider, { target: { value: '0.7' } })
+    await act(async () => { fireEvent.click(restart) })
+    expect(call).toHaveBeenCalledWith('restart')
+  })
+
+  it('ошибка первого поля видна после успешной записи второго, повторяются только несохранённые изменения', async () => {
+    await renderPage()
+    const write = api.save_settings
+    const save = screen.getByRole('button', { name: 'Сохранить' })
+    api.save_settings = async (patch) => patch.tts?.rate
+      ? { ok: false, errors: ['Ошибка записи скорости'], restart: false, settings: await api.get_settings() }
+      : write(patch)
+    fireEvent.change(screen.getByRole('slider', { name: 'Скорость речи' }), { target: { value: '1.2' } })
+    fireEvent.change(screen.getByRole('slider', { name: 'Громкость голоса' }), { target: { value: '0.5' } })
+    await act(async () => { fireEvent.click(save) })
+    expect(screen.getByRole('alert').textContent).toContain('Ошибка записи скорости')
+    expect(screen.queryByText('Изменения сохранены')).toBeNull()
+    api.save_settings = write
+    call.mockClear()
+    await act(async () => { fireEvent.click(save) })
+    expect(call.mock.calls).toEqual([['save_settings', { tts: { rate: 1.2 } }]])
+    expect((await api.get_settings()).tts).toMatchObject({ rate: 1.2, volume: 0.5 })
+    expect(screen.getByText('Изменения сохранены')).toBeTruthy()
+  })
+
   it('включает автозапуск отдельно от config.yaml', async () => {
     await renderPage()
     const toggle = screen.getByRole('switch', { name: 'Запускать вместе с Windows' })

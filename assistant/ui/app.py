@@ -141,6 +141,7 @@ class UiApp:
         """Окна созданы (отдельный поток): подписки, таймеры, затем загрузка голоса."""
         windows.watch_session_end()
         self._controller.start_alarms()
+        self._controller.start_phone()
         # Обновления — чуть позже: сначала окна и голос, а GitHub подождёт.
         updates = threading.Timer(UPDATE_DELAY, self._controller.check_updates_on_start)
         updates.daemon = True

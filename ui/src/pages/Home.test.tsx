@@ -129,11 +129,13 @@ describe('Главная, пока голос загружается', () => {
   })
 })
 
-describe('Полу-Live', () => {
+describe('Live режим', () => {
   it('показывает состояние, начинает и завершает разговор', async () => {
     const state = await createMockApi(() => {}).get_state()
     const { rerender } = render(<Home state={state} onOpenSettings={() => {}} />)
-    const start = screen.getByRole('button', { name: 'Начать диалог' })
+    const start = screen.getByRole('button', { name: 'Включить Live' })
+    expect(screen.getByText('Live режим')).toBeTruthy()
+    expect(start.title).toContain('Включи режим диалога')
     expect(start.getAttribute('aria-pressed')).toBe('false')
     fireEvent.click(start)
     expect(call).toHaveBeenCalledWith('voice_live', true)
@@ -141,10 +143,10 @@ describe('Полу-Live', () => {
     rerender(<Home state={active} onOpenSettings={() => {}} />)
     expect(screen.getByText('Микрофон включён')).toBeTruthy()
     expect(screen.getByText(/1 минуту 30 секунд/)).toBeTruthy()
-    expect(screen.getByText('Диалог · слушаю вас…')).toBeTruthy()
+    expect(screen.getByText('Live · слушаю вас…')).toBeTruthy()
     rerender(<Home state={{ ...active, busy: true }} onOpenSettings={() => {}} />)
     expect(screen.getByText('Отвечаю, можно перебить')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Завершить диалог' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Выключить Live' }))
     expect(call).toHaveBeenCalledWith('voice_live', false)
     fireEvent.click(screen.getByRole('button', { name: 'Остановить' }))
     expect(call).toHaveBeenCalledWith('voice_stop')
@@ -154,7 +156,7 @@ describe('Полу-Live', () => {
     const state = await createMockApi(() => {}).get_state()
     state.voice.paused = true
     render(<Home state={state} onOpenSettings={() => {}} />)
-    const start = screen.getByRole('button', { name: 'Начать диалог' }) as HTMLButtonElement
+    const start = screen.getByRole('button', { name: 'Включить Live' }) as HTMLButtonElement
     expect(start.disabled).toBe(true)
   })
 })

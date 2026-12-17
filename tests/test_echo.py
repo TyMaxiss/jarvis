@@ -1,4 +1,4 @@
-"""Эхо колонок и перебивание в полу-Live. Звук воспроизводится в памяти."""
+"""Эхо колонок и перебивание в режиме Live. Звук воспроизводится в памяти."""
 
 import time
 
@@ -52,10 +52,10 @@ def test_mixed_speech_removes_aligned_echo_instead_of_muting_new_speaker() -> No
     voice = rng.normal(0, 0.1, size=8192).astype(np.float32)
     playing = Playback(voice, SAMPLE_RATE, time.monotonic() - 0.58, "Ответ")
     # Оценка задержки и усиления микрофона по первым блокам воспроизведения.
-    for block in blocks(to_int16(voice[:6 * BLOCK_SIZE] * 0.5)):
+    for block in blocks(to_int16(voice[: 6 * BLOCK_SIZE] * 0.5)):
         assert not guard.filter(block, playing).any()
     # Амплитуда эха сравнима с голосом рядом с микрофоном.
     near = rng.normal(0, 0.07, size=BLOCK_SIZE)
-    mixed = voice[6 * BLOCK_SIZE:7 * BLOCK_SIZE] * 0.5 + near
+    mixed = voice[6 * BLOCK_SIZE : 7 * BLOCK_SIZE] * 0.5 + near
     cleaned = guard.filter(to_int16(mixed), playing)
     assert np.corrcoef(near, cleaned)[0, 1] > 0.98

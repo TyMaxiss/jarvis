@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
@@ -40,6 +42,11 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
     private boolean foreground, ready, live, active, stopping, muted, heard;
     private boolean reconnect = true;
     private boolean startOnGrant;
+    private final Handler retries = new Handler(Looper.getMainLooper());
+    private int retryDelay = 2000;
+    private final Runnable retrySaved = () -> {
+        if (foreground && saved != null && link == null && scanned == null) connect(saved, false);
+    };
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -204,6 +211,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
     }
 
     private void disconnect() {
+        retries.removeCallbacks(retrySaved);
         Link old = link;
         link = null;
         if (old != null) old.close();
@@ -221,9 +229,17 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
 
     @Override public void disconnected(Link source, String reason) {
         if (source != link) return;
+        boolean retry = source.retryable() && (!source.pairing || ready);
         disconnect();
         render();
-        error(reason);
+        if (retry && foreground && saved != null) {
+            // Reconnect only to the same pinned PC. Never resume recording automatically.
+            retries.postDelayed(retrySaved, retryDelay);
+            retryDelay = Math.min(12000, retryDelay * 2);
+            error(reason + " " + getString(R.string.retry_auto));
+        } else {
+            error(reason);
+        }
     }
 
     private void connected(Link source, JSONObject message) {
@@ -240,6 +256,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
                 }
             });
         }
+        retryDelay = 2000;
         ready = true;
         label(R.id.computer, message.optString("computer", getString(R.string.linked)));
         ((ScrollView) findViewById(R.id.scroll)).scrollTo(0, 0);
@@ -272,7 +289,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         visible(R.id.transcript, false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         render();
-        link.send("listen", "id", turn, "mode", live ? "live" : "once");
+        link.send("listen", "id", turn, "mode", live ? "live" : "once", "voice_live", true);
     }
 
     private void stop() {
@@ -322,6 +339,11 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         String text = msg.optString("text");
         switch (type) {
             case "listening":
+                if (!active || !foreground) return;
+                if (!live && msg.optBoolean("live")) {
+                    live = true;
+                    chooseMode();
+                }
                 phase = R.string.listen;
                 openMic();
                 break;
@@ -338,6 +360,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
             case "heard":
                 heard = true;
                 label(R.id.heard, text);
+                label(R.id.author, getString(R.string.app_name));
                 label(R.id.reply, "");
                 visible(R.id.transcript, true);
                 visible(R.id.author, false);
@@ -345,13 +368,11 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
                 break;
             case "say":
                 showReply(text);
-                int id = turn;
-                Runnable ack = () -> {
-                    if (source == link) source.send("played", "id", id, "utterance", msg.optInt("utterance"));
-                };
-                if (muted || !foreground) ack.run();
-                else speech.say(text, ack);
+                say(source, msg, text);
                 break;
+            case "audio":
+                if (!muted && foreground) speech.audio(msg);
+                return;
             case "silence":
                 speech.stop();
                 break;
@@ -379,6 +400,31 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
                 return;
         }
         render();
+    }
+
+    private void say(Link source, JSONObject message, String text) {
+        int id = turn;
+        int number = message.optInt("utterance");
+        Runnable ack = () -> {
+            if (source == link) source.send("played", "id", id, "utterance", number);
+        };
+        if (muted || !foreground) {
+            ack.run();
+            return;
+        }
+        // Older desktops send only text. No request goes to the PC for the built-in voice.
+        RemoteVoice remote = message.optBoolean("pcm") ? new RemoteVoice(number,
+                part -> source.send("audio", "id", id, "utterance", number, "part", part)) : null;
+        float speed = factor(message, "speed", 0.5f);
+        float volume = factor(message, "volume", 0.1f);
+        String voice = message.optString("voice");
+        if (!voice.isEmpty()) label(R.id.author, getString(R.string.speaker, voice));
+        speech.say(text, speed, volume, remote, ack);
+    }
+
+    private static float factor(JSONObject message, String field, float min) {
+        double value = message.optDouble(field, 1);
+        return (value >= min && value <= 2) ? (float) value : 1f;
     }
 
     private void showReply(String text) {
@@ -456,6 +502,11 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         ImageButton audio = findViewById(R.id.sound);
         audio.setImageResource(muted ? R.drawable.ic_mute : R.drawable.ic_audio);
         audio.setContentDescription(getString(muted ? R.string.speech : R.string.mute));
-        visible(R.id.voice_note, !muted && !speech.available());
+        int notice = speech.notice();
+        if (notice != 0) {
+            label(R.id.voice_note, getString(notice));
+            if (notice == R.string.fallback_voice) label(R.id.author, getString(R.string.local_speaker));
+        }
+        visible(R.id.voice_note, !muted && notice != 0);
     }
 }

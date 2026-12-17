@@ -209,6 +209,7 @@ export type PhoneAction = 'status' | 'enable' | 'disable' | 'ask' | 'direct' | '
 export interface PhoneStatus {
   enabled: boolean
   confirm_actions: boolean
+  saved_address: string
   addresses: Array<{ name: string; address: string }>
   address: string
   port: number

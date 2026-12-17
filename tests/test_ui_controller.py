@@ -83,26 +83,29 @@ def world(
         agents.append(FakeAgent(llm))
         return agents[-1]
 
-    controller = UiController(
-        config=settings.load(),
-        store=settings,
-        pipeline=pipeline,
-        executor=executor,
-        commands=store,
-        make_agent=make_agent,
-        speech=None,
-        volume=FakeVolume(),
-        bus=bus,
-        activity=Activity(bus),
-        confirmer=UiConfirmer(bus, timeout=0.3),
-        log_file=tmp_path / "assistant.log",
-        journal_file=journal_file,
-    )
+    def new_controller() -> UiController:
+        return UiController(
+            config=settings.load(),
+            store=settings,
+            pipeline=pipeline,
+            executor=executor,
+            commands=store,
+            make_agent=make_agent,
+            speech=None,
+            volume=FakeVolume(),
+            bus=bus,
+            activity=Activity(bus),
+            confirmer=UiConfirmer(bus, timeout=0.3),
+            log_file=tmp_path / "assistant.log",
+            journal_file=journal_file,
+        )
+
+    controller = new_controller()
     host = FakeHost()
     controller.host = host
     return SimpleNamespace(
         controller=controller, bus=bus, host=host, settings=settings, pipeline=pipeline, executor=executor,
-        agents=agents, config_path=config_path, env_path=tmp_path / ".env",
+        agents=agents, config_path=config_path, env_path=tmp_path / ".env", new_controller=new_controller,
     )  # fmt: skip
 
 
@@ -1038,6 +1041,7 @@ def test_pairing_only_in_main_window(world: SimpleNamespace, monkeypatch: pytest
         assert controller.store.load().general.confirm_phone_actions
         assert not controller.phone.enabled
         assert main.phone_control("enable", loopback.address)["enabled"]
+        assert controller.store.load().general.phone_address == loopback.address
         assert main.phone_control("direct")["error"]
         assert main.phone_control("status")["confirm_actions"]
         assert main.phone_control("qr")["qr"].startswith("data:image/png;base64,")
@@ -1048,8 +1052,96 @@ def test_pairing_only_in_main_window(world: SimpleNamespace, monkeypatch: pytest
         assert controller.phone.access.seconds_left == 0
         assert controller.state()["phone_enabled"]
         main.phone_control("disable")
+        assert not controller.store.load().general.phone_address
         assert not main.phone_control("direct")["confirm_actions"]
         assert not controller.store.load().general.confirm_phone_actions
     finally:
         controller.stop()
     assert not controller.phone.enabled
+
+
+def test_phone_restart_keeps_address_confirmation_and_pairing(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from assistant.phone import server
+    from assistant.phone.access import Access
+
+    iface = SimpleNamespace(name="LAN", address="127.0.0.1", accepts=lambda peer: False)
+    available = [iface]
+    monkeypatch.setattr(server, "interfaces", lambda: available)
+    pc = world.controller
+    pc.phone = server.PhoneServer(Access(), lambda _: pytest.fail("Лишний клиент"), port=0)
+    prepared: list[int] = []
+    pc.prepare_phone = lambda: prepared.append(1)
+    pc.start_phone()
+    assert not pc.phone.enabled and not prepared
+    assert not pc.save_settings({"general": {"phone_address": iface.address}})["ok"]
+    assert not pc.phone_control("enable", "0.0.0.0")["enabled"]
+    assert pc.store.load().general.phone_address == ""
+    assert pc.phone_control("ask")["confirm_actions"]
+    assert pc.phone_control("enable", iface.address)["saved_address"] == iface.address
+    gate = pc.phone.access
+    token = gate.authenticate("pair", gate.issue(iface.address).split("|")[-1])
+    assert token
+    pc.stop()
+    assert not pc.phone.enabled
+    assert pc.store.load().general.phone_address == iface.address
+
+    # Новый контроллер стартует с сохранённым config.yaml, сеть и голос появляются позже.
+    restarted = world.new_controller()
+    restarted.prepare_phone = lambda: prepared.append(1)
+    restarted.phone = server.PhoneServer(gate, lambda _: pytest.fail("Лишний клиент"), port=0)
+    prepared.clear()
+    available[:] = [SimpleNamespace(name="other", address="127.0.0.2")]
+    restarted.voice_loading = True
+    try:
+        restarted.start_phone()
+        assert not restarted.phone.enabled and not prepared
+        restarted.voice_loading = False
+        assert restarted.phone_control("status")["saved_address"] == iface.address
+        assert not restarted.phone.enabled and not prepared
+        available.append(iface)
+        assert wait_until(lambda: restarted.phone.enabled, timeout=4)
+        assert prepared == [1]
+        status = restarted.phone_control("status")
+        assert status["address"] == iface.address and status["confirm_actions"]
+        assert status["paired"] and status["seconds"] == 0
+        assert gate.authenticate("auth", token) == ""
+        restarted.phone_control("forget")
+        assert not restarted.phone.enabled and not gate.paired
+        assert restarted.store.load().general.phone_address == ""
+        assert restarted.store.load().general.confirm_phone_actions
+    finally:
+        restarted.stop()
+
+
+@pytest.mark.parametrize("how", ["disable", "forget", "quit"])
+def test_cancel_phone_restore_while_loading(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    from assistant.phone import server
+    from assistant.phone.access import Access
+
+    iface = SimpleNamespace(name="LAN", address="127.0.0.1", accepts=lambda peer: False)
+    monkeypatch.setattr(server, "interfaces", lambda: [iface])
+    pc = world.controller
+    pc.phone = server.PhoneServer(Access(), lambda _: pytest.fail("Лишний клиент"), port=0)
+    pc.config = pc.store.set_phone_address(iface.address)
+    started, release = threading.Event(), threading.Event()
+
+    def prepare() -> None:
+        started.set()
+        release.wait(4)
+
+    pc.prepare_phone = prepare
+    thread = threading.Thread(target=pc._restore_phone, args=(iface.address,))
+    thread.start()
+    assert started.wait(2)
+    if how == "quit":
+        pc.stop()
+    else:
+        pc.phone_control(how)
+    release.set()
+    thread.join(3)
+    assert not thread.is_alive() and not pc.phone.enabled
+    assert pc.store.load().general.phone_address == (iface.address if how == "quit" else "")

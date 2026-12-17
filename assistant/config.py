@@ -63,6 +63,7 @@ class GeneralConfig(_Section):
     dry_run: bool = Field(False, description="Только логировать действия, не выполняя их")
     debug: bool = Field(False, description="Подробный лог, в том числе топ-3 кандидата матчера")
     check_updates: bool = Field(True, description="Раз в сутки проверять, не вышла ли новая версия")
+    phone_address: str = Field("", description="Локальный IPv4 для доступа с телефона. Пусто — выключен")
     confirm_phone_actions: bool = Field(
         False, description="Спрашивать на привязанном телефоне перед рискованными действиями"
     )
@@ -152,7 +153,9 @@ class VoiceConfig(_Section):
     )
     stop_key: str = Field("ctrl+alt+q", description="Прервать речь ассистента и задачу нейросети")
     followup_seconds: float = Field(5, ge=0, le=60, description="Сколько слушать продолжение без имени")
-    live_timeout: int = Field(60, ge=10, le=600, description="Сколько секунд тишины завершает диалог")
+    live_timeout: int = Field(
+        60, ge=10, le=600, description="Через сколько секунд тишины выключить Live режим"
+    )
     listen_timeout: float = Field(6, ge=1, le=60, description="Сколько ждать начала речи после активации")
     min_silence_ms: int = Field(700, ge=200, le=3000, description="Пауза, после которой фраза закончена")
     max_phrase_seconds: float = Field(15, ge=2, le=60)
@@ -176,7 +179,7 @@ class SttConfig(_Section):
     device: Literal["auto", "cuda", "cpu"] = "auto"
     compute_type: str = Field("auto", description="auto: float16 на видеокарте, int8 на процессоре")
     beam_size: int = Field(5, ge=1, le=10, description="5 — точнее, 1 — на несколько процентов быстрее")
-    live_beam_size: int = Field(1, ge=1, le=10, description="Ширина поиска Whisper в режиме диалога")
+    live_beam_size: int = Field(1, ge=1, le=10, description="Ширина поиска Whisper в режиме Live")
     cpu_threads: int = Field(
         0, ge=0, le=64, description="Потоков на процессоре; 0 — по числу ядер, но не меньше 4"
     )

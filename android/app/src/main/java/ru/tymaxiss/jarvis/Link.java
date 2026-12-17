@@ -39,6 +39,9 @@ final class Link {
     private final AtomicBoolean closed = new AtomicBoolean();
     final Endpoint pc;
     final boolean pairing;
+    private volatile boolean retryable;
+
+    boolean retryable() { return retryable; }
 
     Link(Context context, Endpoint pc, boolean pairing, Listener listener) {
         this.context = context.getApplicationContext();
@@ -80,11 +83,13 @@ final class Link {
                 if (!type.equals("pong")) deliver(event);
             }
         } catch (Lan.NoWifi e) {
-            fail("Подключите телефон по Wi-Fi к той же локальной сети, что и ПК.");
+            transientFailure("Подключите телефон по Wi-Fi к той же локальной сети, что и ПК.");
         } catch (SSLHandshakeException | GeneralSecurityException e) {
             fail("Не удалось проверить сертификат ПК. Проверьте дату и отсканируйте новый QR-код.");
-        } catch (IOException | JSONException | RuntimeException e) {
-            fail("Нет связи с ПК. Проверьте Wi-Fi, доступ в Джарвисе и брандмауэр Windows.");
+        } catch (IOException e) {
+            transientFailure("Нет связи с ПК. Проверьте Wi-Fi, доступ в Джарвисе и брандмауэр Windows.");
+        } catch (JSONException | RuntimeException e) {
+            fail("Не удалось прочитать ответ ПК. Проверьте версию Джарвиса.");
         }
     }
 
@@ -108,7 +113,7 @@ final class Link {
                 }
             }
         } catch (IOException | InterruptedException e) {
-            fail("Связь с ПК прервалась. Проверьте Wi-Fi.");
+            transientFailure("Связь с ПК прервалась. Проверьте Wi-Fi.");
         }
     }
 
@@ -133,6 +138,11 @@ final class Link {
 
     private void enqueue(byte[] bytes) {
         if (!closed.get() && !queue.offer(bytes)) fail("Wi-Fi не успевает передавать звук. Попробуйте ещё раз.");
+    }
+
+    private void transientFailure(String reason) {
+        retryable = true;
+        fail(reason);
     }
 
     private void fail(String reason) {

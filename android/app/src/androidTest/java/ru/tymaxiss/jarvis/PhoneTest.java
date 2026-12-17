@@ -160,13 +160,29 @@ public class PhoneTest implements Link.Listener {
             });
             waitFor(app, a -> ((TextView) a.findViewById(R.id.reply)).getText().toString().contains("12:00"),
                     "microphone and reply");
-            // CPU-only emulators can take several minutes for the first native inference.
-            waitFor(app, a -> a.findViewById(R.id.live).isEnabled(), "playback", TimeUnit.MINUTES.toMillis(12));
+            waitFor(app, a -> a.findViewById(R.id.live).isEnabled(), "playback");
             app.onActivity(a -> {
                 assertFalse(a.findViewById(R.id.voice_note).isShown());
+                assertTrue(((TextView) a.findViewById(R.id.author)).getText().toString().contains("OpenAI · Marin"));
                 shot(a);
+                a.findViewById(R.id.sound).performClick();
+                a.findViewById(R.id.orb).performClick();
             });
+            waitFor(app, a -> ((TextView) a.findViewById(R.id.reply)).getText().toString().contains("Громкость 40")
+                    && a.findViewById(R.id.live).isEnabled(), "muted reply");
             app.onActivity(a -> {
+                a.findViewById(R.id.sound).performClick();
+                assertTrue(a.findViewById(R.id.once).isSelected());
+                assertEquals("Live режим", ((TextView) a.findViewById(R.id.live)).getText().toString());
+                a.findViewById(R.id.orb).performClick();
+            });
+            waitFor(app, a -> a.findViewById(R.id.live).isSelected()
+                    && a.getString(R.string.listen).contentEquals(((TextView) a.findViewById(R.id.state)).getText()),
+                    "voice command switches from one phrase to Live");
+            app.onActivity(a -> a.findViewById(R.id.orb).performClick());
+            waitFor(app, a -> a.findViewById(R.id.once).isEnabled(), "stop voice-activated Live");
+            app.onActivity(a -> {
+                a.findViewById(R.id.once).performClick();
                 a.findViewById(R.id.live).performClick();
                 assertTrue(a.findViewById(R.id.live).isSelected());
                 a.findViewById(R.id.orb).performClick();
@@ -174,7 +190,19 @@ public class PhoneTest implements Link.Listener {
             waitFor(app, a -> ((TextView) a.findViewById(R.id.state)).getText()
                     .equals(a.getString(R.string.listen)), "live");
             app.onActivity(a -> a.findViewById(R.id.orb).performClick());
-            waitFor(app, a -> a.findViewById(R.id.live).isEnabled(), "stop");
+            // Stopping this turn restarts the fixture server. A transient error is expected.
+            long end = SystemClock.elapsedRealtime() + 60000;
+            AtomicBoolean restored = new AtomicBoolean();
+            while (!restored.get() && SystemClock.elapsedRealtime() < end) {
+                app.onActivity(a -> restored.set(a.findViewById(R.id.orb).isShown()
+                        && "Jarvis-2".contentEquals(((TextView) a.findViewById(R.id.computer)).getText())));
+                if (!restored.get()) SystemClock.sleep(250);
+            }
+            assertTrue("No automatic reconnect after PC restart", restored.get());
+            app.onActivity(a -> {
+                assertTrue(a.findViewById(R.id.live).isEnabled());
+                assertEquals(a.getString(R.string.start), ((TextView) a.findViewById(R.id.state)).getText());
+            });
         }
 
         Endpoint saved = store.load();

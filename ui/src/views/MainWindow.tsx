@@ -32,7 +32,7 @@ export function MainWindow() {
       <TitleBar title={state?.name ?? 'Джарвис'} dryRun={state?.dry_run ?? false} />
       <div className="flex min-h-0 flex-1">
         <Sidebar page={page} onPage={setPage} state={state} />
-        <main ref={content} className="relative min-w-0 flex-1 overflow-y-auto">
+        <main ref={content} className={page === 'settings' ? 'relative flex min-w-0 flex-1 flex-col' : 'relative min-w-0 flex-1 overflow-y-auto'}>
           <ConfirmBanner />
           {!state ? null : page === 'home' ? (
             <Home state={state} onOpenSettings={() => setPage('settings')} />
@@ -52,7 +52,7 @@ export function MainWindow() {
           )}
         </main>
       </div>
-      <Toasts />
+      <Toasts aboveSettings={page === 'settings'} />
       <ResizeGrip />
     </div>
   )
@@ -97,7 +97,7 @@ const toastIcons = {
 }
 
 /** Уведомления: перезагрузка команд, ошибки сохранения; сработавший таймер висит, пока не закроют. */
-function Toasts() {
+function Toasts({ aboveSettings }: { aboveSettings: boolean }) {
   const [toasts, setToasts] = useState<Toast[]>([])
   const nextId = useRef(1)
   const push = (kind: Toast['kind'], text: string) => {
@@ -117,7 +117,7 @@ function Toasts() {
     }
   })
   return (
-    <div className="pointer-events-none fixed right-5 bottom-5 z-40 flex w-80 flex-col gap-2" aria-live="polite">
+    <div className={`pointer-events-none fixed right-5 z-40 flex w-80 flex-col gap-2 ${aboveSettings ? 'bottom-20' : 'bottom-5'}`} aria-live="polite">
       {toasts.map((toast) => (
         <div
           key={toast.id}

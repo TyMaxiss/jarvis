@@ -56,7 +56,7 @@ async def receive(reader: asyncio.StreamReader) -> dict[str, Any] | bytes:
 
 
 class PhoneServer:
-    """Выключен при запуске. Привязан к конкретному интерфейсу, разрешён ровно один клиент."""
+    """Привязан к выбранному локальному интерфейсу, разрешён ровно один клиент."""
 
     def __init__(self, access: Access, make_session: Callable[[Send], Session], *, port: int = PORT) -> None:
         self.access = access

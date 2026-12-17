@@ -19,19 +19,19 @@ const poll = async () => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   state = {
-    enabled: false, confirm_actions: false, paired: false, active: false, connected: '', error: '', seconds: 0,
+    enabled: false, confirm_actions: false, saved_address: '', paired: false, active: false, connected: '', error: '', seconds: 0,
     addresses: [{ name: 'Ethernet', address: '192.168.0.16' }, { name: 'Wi-Fi', address }],
     address: '', port: 47821,
   }
   call.mockReset().mockImplementation(async (_: string, action: PhoneAction, ip?: string) => {
-    if (action === 'enable') state = { ...state, enabled: true, address: ip! }
+    if (action === 'enable') state = { ...state, enabled: true, address: ip!, saved_address: ip! }
     if (action === 'ask' || action === 'direct') state.confirm_actions = action === 'ask'
     if (action === 'qr') {
       state.seconds = 120
       return { ...state, qr: 'data:image/png;base64,abc' }
     }
     if (action === 'forget' || action === 'disable') {
-      state = { ...state, enabled: false, active: false, connected: '', address: '', seconds: 0 }
+      state = { ...state, enabled: false, active: false, connected: '', address: '', saved_address: '', seconds: 0 }
     }
     if (action === 'forget') state.paired = false
     if (action === 'stop') state.active = false
@@ -46,6 +46,28 @@ afterEach(() => {
 })
 
 describe('Телефон', () => {
+  it('показывает сохранённый адрес и позволяет отменить восстановление до появления сети', async () => {
+    state = { ...state, paired: true, saved_address: address, addresses: [] }
+    render(<PhonePage />)
+    await screen.findByText('Восстанавливаю доступ')
+    expect(screen.getByText(/Жду готовности/).textContent).toContain(address)
+    expect(screen.queryByRole('switch')).toBeNull()
+    await click('Отключить доступ')
+    expect(state.saved_address).toBe('')
+    expect(state.paired).toBe(true)
+    expect(screen.getByText('Доступ выключен')).toBeTruthy()
+  })
+
+  it('при восстановлении доступа обновляет статус без закрытия вкладки', async () => {
+    state = { ...state, paired: true, saved_address: address }
+    render(<PhonePage />)
+    await screen.findByText('Восстанавливаю доступ')
+    state = { ...state, enabled: true, address }
+    await poll()
+    expect(screen.getByText('Доступ включён')).toBeTruthy()
+    expect(screen.getByText(/После перезапуска Джарвис восстановит/).textContent).toContain(address)
+  })
+
   it('ждёт явного включения, использует выбранную сеть и скрывает код после подключения', async () => {
     render(<PhonePage />)
     const choice = await screen.findByLabelText('Локальный адрес ПК')

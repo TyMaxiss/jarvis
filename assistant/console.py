@@ -216,7 +216,7 @@ class ConsoleApp:
         elif state == "live":
             self._live = detail == "on"
             mode = "включён, говорите без имени" if self._live else "завершён"
-            self._write(f"  [голос] Режим диалога {mode}")
+            self._write(f"  [голос] Live режим {mode}")
         elif state == "stopped":
             self._write(f"  [голос] Услышал «{detail}» — останавливаю")
         elif state in _VOICE_MESSAGES:

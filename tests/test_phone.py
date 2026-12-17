@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import ipaddress
 import json
@@ -222,7 +223,7 @@ def test_once_real_tls_command_no_echo_to_desktop(lan: SimpleNamespace) -> None:
     assert lan.stt.beams == [None]
 
 
-def test_once_cannot_turn_into_always_listening(lan: SimpleNamespace) -> None:
+def test_legacy_once_cannot_turn_into_always_listening(lan: SimpleNamespace) -> None:
     phone = lan.paired()
     phone.send("listen", mode="once")
     phone.until("listening")
@@ -230,6 +231,185 @@ def test_once_cannot_turn_into_always_listening(lan: SimpleNamespace) -> None:
     phone.until("idle")
     assert not lan.actions
     assert not any(m["type"] == "listening" for m in phone.items[2:])
+
+
+def test_phone_can_enter_live_by_voice_after_tapping_once(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode="once", voice_live=True)
+    assert not phone.until("listening")["live"]
+    phone.say(5215)  # «Включи режим диалога» обрабатывает сам Джарвис.
+    assert phone.until("listening")["live"]
+    assert not any(m["type"] in ("heard", "say", "result") for m in phone.items)
+    phone.say(5212)
+    assert phone.until("say")["text"] == "Сейчас 12:00"
+    assert phone.until("listening")["live"]
+    phone.say(5213)
+    phone.until("idle")
+    assert lan.actions == ["time"] and not lan.desktop.said
+    assert lan.stt.beams == [None, 1, 1]
+    phone.send("listen", id=2, mode="once", voice_live=True)
+    assert not phone.until("listening")["live"]
+    phone.say(5211, turn=2)
+    phone.until("idle")
+    assert lan.actions == ["time", "volume:40"]
+
+
+@pytest.mark.parametrize("mode", ["once", "live"])
+def test_openai_speech_by_request_and_voice_change(
+    lan: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    # Подменяем только клиента API. Запрос собирает обычный движок озвучки.
+    calls: list[dict[str, Any]] = []
+    clients: list[dict[str, Any]] = []
+    pcm = np.arange(-18000, 18000, dtype="<i2").tobytes()
+
+    def create(**params: Any) -> Any:
+        calls.append(params)
+        return SimpleNamespace(read=lambda: pcm)
+
+    def client(**kw: Any) -> Any:
+        clients.append(kw)
+        return SimpleNamespace(audio=SimpleNamespace(speech=SimpleNamespace(create=create)))
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-phone-private")
+    monkeypatch.setattr("openai.OpenAI", client)
+    phone = lan.paired()
+    tts = lan.config.tts
+    tts.engine, tts.openai_voice = "openai", "marin"
+    tts.openai_base_url = "https://private.example/v1"
+    tts.openai_style, tts.rate, tts.volume = "Говори тихо", 1.2, 0.65
+    phone.send("listen", mode=mode)
+    phone.until("listening")
+    phone.say(5212)
+    reply = phone.until("say")
+    assert (
+        reply["pcm"]
+        and reply["voice"] == "OpenAI · Marin"
+        and reply["speed"] == 1.2
+        and reply["volume"] == 0.65
+    )
+    phone.until("idle" if mode == "once" else "listening")
+    assert not calls  # Старый клиент или выключенный динамик.
+    for fields in [
+        {"id": 8, "utterance": 1, "part": 0},
+        {"utterance": 42, "part": 0},
+        {"utterance": 1, "part": 2},
+    ]:
+        phone.send("audio", **fields)
+    phone.send("ping")
+    phone.until("pong")
+    assert not calls
+    received = bytearray()
+    for part in range(3):
+        phone.send("audio", utterance=1, part=part, text="Чужой текст", voice="echo", base_url="ignored")
+        packet = phone.until("audio")
+        assert packet["utterance"] == 1 and packet["part"] == part
+        assert packet["hz"] == 24000 and packet["frames"] == len(pcm) // 2 and packet["end"] == (part == 2)
+        received.extend(base64.b64decode(packet["pcm"], validate=True))
+    assert received == pcm
+    assert clients[0]["api_key"] == "sk-phone-private" and clients[0]["base_url"] == tts.openai_base_url
+    assert calls == [
+        dict(
+            model=tts.openai_model,
+            voice="marin",
+            input="Сейчас 12:00",
+            response_format="pcm",
+            speed=1.2,
+            instructions=tts.openai_style,
+        )
+    ]
+    for private in [tts.openai_base_url, "sk-phone-private", tts.openai_style]:
+        assert private not in json.dumps(phone.items, ensure_ascii=False)
+    phone.send("played", utterance=1)
+    phone.send("audio", utterance=1, part=0)
+    phone.send("ping")
+    phone.until("pong")
+    assert len(calls) == 1 and not lan.desktop.said
+    # Смена голоса на ПК действует и внутри того же диалога.
+    tts.openai_voice = "cedar"
+    turn = 1 if mode == "live" else 2
+    if mode == "once":
+        phone.send("listen", mode=mode, id=turn)
+        phone.until("listening")
+    phone.say(5212, turn=turn)
+    assert phone.until("say")["voice"] == "OpenAI · Cedar"
+    phone.send("audio", id=turn, utterance=2, part=0)
+    assert phone.until("audio")["part"] == 0
+    assert len(calls) == 2 and calls[1]["voice"] == "cedar"
+    phone.send("stop", id=turn)
+    phone.until("silence")
+
+
+def test_muted_phone_default_voice_and_fallback(
+    lan: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: pytest.fail("Запрос без ключа"))
+    phone = lan.paired()
+    phone.send("listen", mode="live")
+    phone.until("listening")
+    for number in range(1, 4):
+        if number == 2:
+            lan.config.tts.engine = "openai"
+        phone.say(5211)
+        msg = phone.until("say")
+        assert msg["pcm"] == (number != 1)
+        phone.until("listening")
+        if number == 1:
+            phone.send("audio", utterance=number, part=0)  # «Дмитрий» уже в APK
+        if number == 3:
+            phone.send("audio", utterance=number, part=0)
+            assert phone.until("audio")["fallback"] == msg["text"]
+        phone.send("played", utterance=number)
+        phone.send("ping")
+        phone.until("pong")
+    assert len([m for m in phone.items if m["type"] == "audio"]) == 1
+    assert not lan.desktop.said
+
+
+@pytest.mark.parametrize("how", ["stop", "played", "barge", "disconnect"])
+def test_late_synthesis_cannot_play_after_cancellation(
+    lan: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    started, release, done = threading.Event(), threading.Event(), threading.Event()
+
+    def slow(text: str) -> tuple[np.ndarray, int]:
+        started.set()
+        release.wait(5)
+        done.set()
+        return np.ones(10, dtype=np.float32), 24000
+
+    monkeypatch.setattr(
+        "assistant.phone.speech.configured_engine", lambda cfg: SimpleNamespace(synthesize=slow)
+    )
+    lan.config.tts.engine = "openai"
+    phone = lan.paired()
+    phone.send("listen", mode="live")
+    phone.until("listening")
+    phone.say(5212)
+    phone.until("listening")
+    phone.send("audio", utterance=1, part=0)
+    assert started.wait(2)
+    try:
+        if how == "disconnect":
+            phone.close()
+            assert wait_until(lambda: not lan.host.status()["connected"])
+        elif how == "barge":
+            phone.say(5211)
+            phone.until("silence")
+            phone.until("listening")
+        else:
+            phone.send(how, utterance=1)
+            phone.send("ping")
+            phone.until("pong")
+    finally:
+        release.set()
+    assert done.wait(2)
+    if how != "disconnect":
+        phone.send("audio", utterance=1, part=0)
+        phone.send("ping")
+        phone.until("pong")
+    assert not any(m["type"] == "audio" for m in phone.items) and not lan.desktop.said
 
 
 def test_live_barge_and_stop_keep_all_audio_on_same_connection(lan: SimpleNamespace) -> None:
