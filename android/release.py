@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import zipfile
@@ -50,6 +51,49 @@ def verify(apk: Path, unsigned: Path) -> None:
     print(f"Verified signature and {len(first)} APK entries against the unsigned build")
 
 
+def large_entries(data: bytes, apk: Path) -> dict[str, tuple[int, int]]:
+    """Raw compressed bodies, without the ZIP headers and alignment that apksigner can change."""
+    with zipfile.ZipFile(apk) as archive:
+        entries = {}
+        for item in sorted(archive.infolist(), key=lambda entry: entry.header_offset):
+            if item.compress_size < 512 * 1024:
+                continue
+            # ZIP local header ends with two uint16 lengths followed by name and extra fields.
+            name, extra = struct.unpack_from("<HH", data, item.header_offset + 26)
+            start = item.header_offset + 30 + name + extra
+            entries[item.filename] = (start, start + item.compress_size)
+        return entries
+
+
+def compact(apk: Path, data: bytes) -> tuple[bytes, list[tuple[int, str]]]:
+    """Omit large ZIP bodies already built by CI. Keep the signed layout byte for byte."""
+    pieces = bytearray()
+    reuse = []
+    pos = 0
+    for name, (start, end) in large_entries(data, apk).items():
+        pieces.extend(data[pos:start])
+        reuse.append((len(pieces), name))
+        pos = end
+    pieces.extend(data[pos:])
+    return bytes(pieces), reuse
+
+
+def restore(unsigned: Path, pieces: bytes, reuse: list[tuple[int, str]]) -> bytes:
+    source = unsigned.read_bytes()
+    entries = large_entries(source, unsigned)
+    data = bytearray()
+    pos = 0
+    for offset, name in reuse:
+        if not pos <= offset <= len(pieces):
+            raise ValueError("Invalid APK offset")
+        data.extend(pieces[pos:offset])
+        start, end = entries.pop(name)
+        data.extend(memoryview(source)[start:end])
+        pos = offset
+    data.extend(pieces[pos:])
+    return bytes(data)
+
+
 def main(action: str, version: str) -> None:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError("Expected a stable version")
@@ -60,13 +104,21 @@ def main(action: str, version: str) -> None:
         raise ValueError("Expected an unpublished release")
     if action == "stage":
         apk = BASE / "build" / "release" / name
-        verify(apk, BASE / "app/build/outputs/apk/release/app-release-unsigned.apk")
+        unsigned = BASE / "app/build/outputs/apk/release/app-release-unsigned.apk"
+        verify(apk, unsigned)
         data = apk.read_bytes()
-        payload = {"content": base64.b64encode(data).decode("ascii"), "encoding": "base64"}
-        # A Git blob stages public APK bytes for this release only. No binary in the source tree.
+        pieces, reuse = compact(apk, data)
+        if restore(unsigned, pieces, reuse) != data:
+            raise ValueError("Could not reconstruct the signed APK from the unsigned build")
+        payload = {"content": base64.b64encode(pieces).decode("ascii"), "encoding": "base64"}
+        # A single Git blob stages the remaining bytes, well under GitHub's 100 MiB limit.
         blob = github("api", f"repos/{repo}/git/blobs", "--input", "-", data=json.dumps(payload).encode())
         plan = dict(
-            version=version, draft=draft["apiUrl"], blob=blob["sha"], sha256=hashlib.sha256(data).hexdigest()
+            version=version,
+            draft=draft["apiUrl"],
+            blob=blob["sha"],
+            reuse=reuse,
+            sha256=hashlib.sha256(data).hexdigest(),
         )
         PLAN.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     elif action == "verify":
@@ -76,12 +128,13 @@ def main(action: str, version: str) -> None:
         if not re.fullmatch(r"[a-f0-9]{40}", plan["blob"]):
             raise ValueError("Invalid blob id")
         blob = github("api", f"repos/{repo}/git/blobs/{plan['blob']}")
-        data = base64.b64decode(blob["content"])
+        unsigned = Path("artifacts/Jarvis-Android/app-release-unsigned.apk")
+        data = restore(unsigned, base64.b64decode(blob["content"]), plan.get("reuse", []))
         if hashlib.sha256(data).hexdigest() != plan["sha256"]:
             raise ValueError("Invalid APK checksum")
         apk = Path("release") / name
         apk.write_bytes(data)
-        verify(apk, Path("artifacts/Jarvis-Android/app-release-unsigned.apk"))
+        verify(apk, unsigned)
     else:
         raise ValueError("Expected stage or verify")
 

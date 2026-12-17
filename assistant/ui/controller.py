@@ -450,6 +450,10 @@ class UiController:
         phone = self.phone
         if phone is None:
             return None
+
+        def status() -> dict[str, Any]:
+            return {**phone.status(), "confirm_actions": self.config.general.confirm_phone_actions}
+
         try:
             image = ""
             if action == "enable":
@@ -459,6 +463,10 @@ class UiController:
                     phone.enable(address)
             elif action == "disable":
                 phone.disable()
+            elif action in ("ask", "direct"):
+                if phone.enabled:
+                    raise ValueError("Чтобы изменить подтверждения, сначала отключите доступ с телефона")
+                self._apply(self.store.set_phone_confirmation(action == "ask"))
             elif action == "forget":
                 phone.disable(forget=True)
             elif action == "qr":
@@ -469,17 +477,17 @@ class UiController:
                 phone.interrupt()
             elif action != "status":
                 raise ValueError("Неизвестное действие")
-            result = phone.status()
+            result = status()
             if action in ("enable", "disable", "forget"):
                 self.push_state()
             if image:
                 result["qr"] = image
             return result
         except ValueError as exc:
-            return {**phone.status(), "error": str(exc)}
+            return {**status(), "error": str(exc)}
         except Exception:
             log.exception("Не удалось изменить доступ с телефона")
-            return {**phone.status(), "error": "Не удалось изменить доступ. Проверьте журнал на ПК."}
+            return {**status(), "error": "Не удалось изменить доступ. Проверьте журнал на ПК."}
 
     def voice_progress(self, text: str, fraction: float | None = None) -> None:
         """Ход загрузки голоса (скачивание моделей и библиотек): главная показывает его под заголовком."""

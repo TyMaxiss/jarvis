@@ -1,19 +1,20 @@
 import { AudioLines, ExternalLink, Mic, QrCode, RefreshCw, ShieldCheck, Smartphone, Unlink, Wifi } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Badge, Button, Card, CardTitle, IconButton, Select } from '../components/ui'
+import { Badge, Button, Card, CardTitle, IconButton, Select, Toggle } from '../components/ui'
 import { call } from '../lib/bridge'
 import type { PhoneAction, PhoneStatus } from '../lib/types'
 
 function usePhone() {
   const [phone, setPhone] = useState<PhoneStatus | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<PhoneAction | null>(null)
+  const busy = pending !== null
   const [error, setError] = useState('')
   const serial = useRef(0)
   const qr = useRef('')
   const run = useCallback(async (action: PhoneAction, address?: string) => {
     const version = ++serial.current
     if (action !== 'status') {
-      setBusy(true)
+      setPending(action)
       setError('')
     }
     const value = await call('phone_control', action, address)
@@ -21,7 +22,7 @@ function usePhone() {
       if (value?.qr) void call('phone_control', 'cancel')
       return
     }
-    setBusy(false)
+    setPending(null)
     if (!value) {
       setError('Не удалось связаться с Джарвисом')
       return
@@ -45,11 +46,11 @@ function usePhone() {
     const id = window.setInterval(() => void run('status'), 1000)
     return () => window.clearInterval(id)
   }, [busy, phone?.enabled, run])
-  return { phone, busy, error, run }
+  return { phone, busy, enabling: pending === 'enable', error, run }
 }
 
 export function PhonePage() {
-  const { phone, run, busy, error } = usePhone()
+  const { phone, run, busy, enabling, error } = usePhone()
   const [selected, setSelected] = useState('')
   const [removing, setRemoving] = useState(false)
   const address = phone?.address || phone?.addresses.find((item) => item.address === selected)?.address || phone?.addresses[0]?.address
@@ -98,16 +99,28 @@ export function PhonePage() {
                     options={phone.addresses.map((item) => ({ value: item.address, title: `${item.name} · ${item.address}` }))} /> :
                   <span className="flex-1 text-[13px] text-warn">Не вижу локальной сети. Проверьте Wi-Fi или Ethernet.</span>}
                 <IconButton label="Обновить адреса" disabled={busy} onClick={() => void run('status')}><RefreshCw size={15} /></IconButton>
-                <Button variant="primary" busy={busy} disabled={!address || busy} onClick={() => void run('enable', address)}>
-                  {busy ? 'Подготовка…' : 'Включить доступ'}
+                <Button variant="primary" busy={enabling} disabled={!address || busy} onClick={() => void run('enable', address)}>
+                  {enabling ? 'Подготовка…' : 'Включить доступ'}
                 </Button>
               </div>
               <p className="mt-3 text-[12.5px] text-muted">
-                {busy ? 'Готовлю распознавание речи на ПК. Первая загрузка модели может занять несколько минут.' :
+                {enabling ? 'Готовлю распознавание речи на ПК. Первая загрузка модели может занять несколько минут.' :
                   'После перезапуска Джарвиса доступ снова выключится.'}
               </p>
             </>
           )}
+          <div className="mt-4 flex items-center gap-4 border-t border-line pt-4">
+            <div className="flex-1">
+              {!phone.enabled && <p className="mb-1 text-sm font-medium">Подтверждать рискованные действия</p>}
+              <p className="text-[12.5px] leading-relaxed text-muted">
+                {phone.confirm_actions
+                  ? 'Перед рискованным действием Джарвис попросит подтвердить его на телефоне.'
+                  : 'Команды с телефона и шаги нейросети выполняются сразу, включая выключение ПК, перезапись файлов и команды PowerShell.'}
+              </p>
+            </div>
+            {!phone.enabled && <Toggle label="Подтверждать рискованные действия" checked={phone.confirm_actions}
+              disabled={busy} onChange={(ask) => void run(ask ? 'ask' : 'direct')} />}
+          </div>
           {phone.qr && (
             <div className="mt-5 flex flex-wrap items-center gap-5 rounded-xl border border-line bg-surface-2 p-4">
               <img className="w-56 shrink-0 rounded-lg" style={{ imageRendering: 'pixelated' }}

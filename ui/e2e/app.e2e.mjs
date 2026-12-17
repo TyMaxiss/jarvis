@@ -36,6 +36,8 @@ try {
   await phone.click()
   await main.getByRole('heading', { level: 1, name: 'Телефон' }).waitFor()
   await main.getByText('Доступ выключен', { exact: true }).waitFor()
+  const askOnPhone = main.getByRole('switch', { name: 'Подтверждать рискованные действия' })
+  results.phoneDirect = !(await askOnPhone.isChecked())
   await main.screenshot({ path: `${shots}/e2e-phone.png` })
   await main.getByRole('button', { name: 'Включить доступ', exact: true }).click()
   await main.getByRole('button', { name: 'Показать QR-код', exact: true }).click()
@@ -53,6 +55,9 @@ try {
   await phone.click()
   await main.getByRole('button', { name: 'Отключить доступ' }).click()
   await main.getByText('Доступ выключен', { exact: true }).waitFor()
+
+  await askOnPhone.click()
+  await main.getByRole('switch', { name: 'Подтверждать рискованные действия', checked: true }).waitFor()
 
   // Настройки: ChatGPT с ключом — проверка связи и сохранение.
   await main.getByRole('button', { name: 'Настройки' }).click()

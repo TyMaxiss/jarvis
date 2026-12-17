@@ -63,6 +63,9 @@ class GeneralConfig(_Section):
     dry_run: bool = Field(False, description="Только логировать действия, не выполняя их")
     debug: bool = Field(False, description="Подробный лог, в том числе топ-3 кандидата матчера")
     check_updates: bool = Field(True, description="Раз в сутки проверять, не вышла ли новая версия")
+    confirm_phone_actions: bool = Field(
+        False, description="Спрашивать на привязанном телефоне перед рискованными действиями"
+    )
 
 
 class MatcherConfig(_Section):

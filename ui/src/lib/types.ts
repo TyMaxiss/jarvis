@@ -205,9 +205,10 @@ export interface UpdateState {
   error: string
 }
 
-export type PhoneAction = 'status' | 'enable' | 'disable' | 'qr' | 'cancel' | 'stop' | 'forget'
+export type PhoneAction = 'status' | 'enable' | 'disable' | 'ask' | 'direct' | 'qr' | 'cancel' | 'stop' | 'forget'
 export interface PhoneStatus {
   enabled: boolean
+  confirm_actions: boolean
   addresses: Array<{ name: string; address: string }>
   address: string
   port: number

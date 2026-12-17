@@ -18,6 +18,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.google.zxing.BinaryBitmap;
+import com.google.zxing.DecodeHintType;
 import com.google.zxing.RGBLuminanceSource;
 import com.google.zxing.common.HybridBinarizer;
 import com.google.zxing.qrcode.QRCodeReader;
@@ -30,6 +31,7 @@ import org.junit.runner.RunWith;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -55,6 +57,7 @@ public class PhoneTest implements Link.Listener {
             JSONObject message = messages.poll(20, TimeUnit.SECONDS);
             assertNotNull("Timed out waiting for " + kind, message);
             if (!message.has("type")) fail(failure);
+            assertNotEquals("Unexpected permission dialog", "confirm", message.getString("type"));
             if (message.getString("type").equals(kind)) return message;
         }
         throw new AssertionError(kind);
@@ -67,11 +70,18 @@ public class PhoneTest implements Link.Listener {
         int[] pixels = new int[width * height];
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
         RGBLuminanceSource source = new RGBLuminanceSource(width, height, pixels);
-        return new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(source))).getText();
+        // The fixture is a pixel-aligned PNG, not a frame with camera perspective.
+        return new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(source)),
+                Collections.singletonMap(DecodeHintType.PURE_BARCODE, true)).getText();
     }
 
     private void waitFor(ActivityScenario<MainActivity> app, Predicate<MainActivity> check, String step) {
-        long end = SystemClock.elapsedRealtime() + 25000;
+        waitFor(app, check, step, 25000);
+    }
+
+    private void waitFor(ActivityScenario<MainActivity> app, Predicate<MainActivity> check, String step,
+                         long timeoutMs) {
+        long end = SystemClock.elapsedRealtime() + timeoutMs;
         AtomicBoolean ok = new AtomicBoolean();
         while (SystemClock.elapsedRealtime() < end) {
             app.onActivity(a -> {
@@ -143,10 +153,19 @@ public class PhoneTest implements Link.Listener {
             waitFor(app, a -> a.findViewById(R.id.scan).isShown(), "return from scanner");
             app.onActivity(a -> a.pair(qr));
             waitFor(app, a -> a.findViewById(R.id.orb).isShown(), "pair");
-            app.onActivity(a -> a.findViewById(R.id.orb).performClick());
-            waitFor(app, a -> ((TextView) a.findViewById(R.id.reply)).getText().toString().contains("12:00")
-                    && a.findViewById(R.id.live).isEnabled(), "microphone and reply");
-            app.onActivity(PhoneTest::shot);
+            app.onActivity(a -> {
+                View sound = a.findViewById(R.id.sound);
+                if (a.getString(R.string.speech).contentEquals(sound.getContentDescription())) sound.performClick();
+                a.findViewById(R.id.orb).performClick();
+            });
+            waitFor(app, a -> ((TextView) a.findViewById(R.id.reply)).getText().toString().contains("12:00"),
+                    "microphone and reply");
+            // CPU-only emulators can take several minutes for the first native inference.
+            waitFor(app, a -> a.findViewById(R.id.live).isEnabled(), "playback", TimeUnit.MINUTES.toMillis(12));
+            app.onActivity(a -> {
+                assertFalse(a.findViewById(R.id.voice_note).isShown());
+                shot(a);
+            });
             app.onActivity(a -> {
                 a.findViewById(R.id.live).performClick();
                 assertTrue(a.findViewById(R.id.live).isSelected());
@@ -176,8 +195,8 @@ public class PhoneTest implements Link.Listener {
             assertEquals("Сейчас 12:00", until("say").getString("text"));
             until("listening");
             say(client, 5214);
-            client.send("answer", "id", 1, "question", until("confirm").getString("question"), "yes", false);
-            until("confirmed");
+            // A command marked confirm:true must complete on the authenticated link without a tap.
+            assertTrue(until("result").getBoolean("ok"));
             until("listening");
             client.send("stop", "id", 1);
             until("idle");

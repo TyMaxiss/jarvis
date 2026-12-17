@@ -166,6 +166,7 @@ def lan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNames
             host=host,
             client=client,
             paired=paired,
+            config=cfg,
             gate=gate,
             actions=actions,
             desktop=speaker,
@@ -248,10 +249,52 @@ def test_live_barge_and_stop_keep_all_audio_on_same_connection(lan: SimpleNamesp
     assert lan.stt.beams == [1, 1, 1]
 
 
+@pytest.mark.parametrize("mode", ["once", "live"])
+def test_paired_phone_executes_direct_command_without_second_prompt(lan: SimpleNamespace, mode: str) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode=mode)
+    phone.until("listening")
+    phone.say(5214)  # Команда с confirm: true в тестовом наборе вызывает get_time.
+    assert phone.until("result")["ok"]
+    assert lan.actions == ["time"] and not lan.desktop.said
+    assert not any(item["type"] == "confirm" for item in phone.items)
+    # На самом ПК та же команда по-прежнему запрашивает подтверждение.
+    local = lan.pc._executor.confirmer
+    assert not local.questions
+    local.answer = False
+    assert not lan.pc.handle_text("выключи компьютер").ok
+    assert len(local.questions) == 1 and lan.actions == ["time"]
+
+
+@pytest.mark.parametrize("mode", ["once", "live"])
+def test_paired_phone_agent_skips_prompts_but_not_prohibitions(
+    lan: SimpleNamespace, tmp_path: Path, mode: str
+) -> None:
+    from tests.llm_fakes import text_reply, tool_reply
+    from tests.test_agent import World
+
+    world = World(
+        tmp_path,
+        [tool_reply(("shutdown", {})), tool_reply(("format_disk", {"drive": "C:"})), text_reply("Готово.")],
+        confirm=False,
+    )
+    lan.model.agent = world.agent
+    lan.stt.script[5250] = "Заверши работу машины"
+    phone = lan.paired()
+    phone.send("listen", mode=mode)
+    phone.until("listening")
+    phone.say(5250)
+    phone.until("result")
+    assert world.calls == ["shutdown"] and not world.confirmer.questions
+    assert world.request(2)[-1]["content"].startswith("Отказано политикой безопасности")
+    assert not any(item["type"] == "confirm" for item in phone.items)
+
+
 @pytest.mark.parametrize("how", ["yes", "no", "disconnect", "stop", "revoke"])
 def test_phone_confirmation_is_bound_to_question_and_device(lan: SimpleNamespace, how: str) -> None:
+    lan.config.general.confirm_phone_actions = True
     phone = lan.paired()
-    phone.send("listen", mode="once")
+    phone.send("listen", mode="once", confirm_actions=False)  # Клиент не меняет выбор владельца ПК.
     phone.until("listening")
     phone.say(5214)
     q = phone.until("confirm")["question"]
@@ -276,6 +319,12 @@ def test_phone_confirmation_is_bound_to_question_and_device(lan: SimpleNamespace
 def test_timeout_never_confirms() -> None:
     prompt = PhoneConfirmation(lambda data: None, timeout=0.01)
     assert not prompt.confirm("Выполнить?")
+
+
+def test_stopped_phone_cannot_authorize_a_late_step() -> None:
+    direct = PhoneConfirmation(lambda data: pytest.fail("Неожиданный вопрос"), ask=False)
+    direct.cancel()
+    assert not direct.confirm("Выполнить?")
 
 
 def test_disconnect_while_recognizing_discards_late_command(lan: SimpleNamespace) -> None:

@@ -1,0 +1,36 @@
+Джарвис для Android распространяется на условиях GNU GPL версии 3.
+Условия лицензии находятся в assets/licenses/LICENSE внутри APK.
+Исходный код и инструкции по сборке доступны в каталоге android соответствующего релиза.
+https://github.com/TyMaxiss/jarvis/releases
+https://github.com/TyMaxiss/jarvis/tree/v@VERSION@/android
+
+Piper ru_RU-dmitri-medium, 22 050 Гц
+Карточка модели в APK находится в assets/piper/MODEL_CARD. Данные Nabu Casa доступны под CC0.
+https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU/dmitri/medium
+https://github.com/NabuCasa/voice-datasets
+https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium.tar.bz2
+
+sherpa-onnx 1.13.8, Xiaomi Corporation and contributors, Apache-2.0
+https://github.com/k2-fsa/sherpa-onnx/tree/v1.13.8
+https://github.com/k2-fsa/sherpa-onnx/tree/v1.13.8/cmake
+sherpa-onnx.txt
+
+Piper Phonemize, Michael Hansen, MIT
+https://github.com/csukuangfj/piper-phonemize/tree/f3ff95afc03640bc1399e113e83361192a2fafb4
+piper-phonemize.txt
+
+eSpeak NG, GPL-3.0-or-later
+https://github.com/csukuangfj/espeak-ng/tree/ed530aa113046142eb5115cf2fc9157854d0ffe1
+LICENSE, espeak-ng-bsd.txt
+
+ONNX Runtime 1.28.2, Microsoft Corporation, MIT
+https://github.com/microsoft/onnxruntime/tree/v1.28.2
+https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2
+onnxruntime.txt, onnxruntime-third-party.txt
+
+AndroidX, ZXing, ZXing Android Embedded, Kotlin stdlib, Apache-2.0
+https://github.com/androidx/androidx
+https://github.com/zxing/zxing
+https://github.com/journeyapps/zxing-android-embedded
+https://github.com/JetBrains/kotlin
+sherpa-onnx.txt

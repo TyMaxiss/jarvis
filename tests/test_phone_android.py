@@ -34,6 +34,7 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     gate = Access()
     stt = FakeSTT({5211: "Громкость на сорок", 5212: "Который час?", 5214: "Выключи компьютер"})
     counter = 0
+    played: list[int] = []
     sessions: list[PhoneSession] = []
 
     def make(send: Any) -> PhoneSession:
@@ -45,6 +46,14 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
             # Эмулятор отдаёт тишину. Дожидаемся настоящих кадров AudioRecord от приложения
             # и подставляем тестовую речь. Во втором соединении тестовый PCM генерирует сам Android.
             receive = session.audio
+            control = session.control
+
+            def record_playback(message: dict[str, Any]) -> None:
+                if message["type"] == "played":
+                    played.append(message["utterance"])
+                control(message)
+
+            monkeypatch.setattr(session, "control", record_playback)
 
             def audio(turn: int, pcm: bytes) -> None:
                 nonlocal counter
@@ -71,6 +80,9 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
                 "instrument",
                 "-w",
                 "-e",
+                "class",
+                "ru.tymaxiss.jarvis.PhoneTest",
+                "-e",
                 "qr",
                 code,
                 "ru.tymaxiss.jarvis.debug.test/androidx.test.runner.AndroidJUnitRunner",
@@ -78,12 +90,14 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=210,
+            timeout=930,
         )
         assert "OK (1 test)" in result.stdout, result.stdout + result.stderr
         assert counter >= 3
+        assert played == [1]
         assert wait_until(lambda: not host.status()["connected"])
         assert len(sessions) == 2
-        assert actions == ["time", "volume:40", "time"] and not speaker.said
+        # В тестовом наборе «выключи компьютер» помечено confirm: true и вызывает безопасный get_time.
+        assert actions == ["time", "volume:40", "time", "time"] and not speaker.said
     finally:
         host.disable(forget=True)

@@ -1,7 +1,8 @@
 """Настройки из интерфейса: config.yaml (с сохранением комментариев) и ключи API в .env.
 
-Интерфейс может менять только перечисленные здесь параметры (UI_FIELDS) и профиль
-нейросети через update_llm; ключи пишутся в .env только в переменные известных профилей.
+Интерфейс меняет параметры из UI_FIELDS, профиль нейросети через update_llm
+и подтверждения с телефона через set_phone_confirmation. Ключи пишутся в .env
+только в переменные известных профилей.
 """
 
 from __future__ import annotations
@@ -202,6 +203,14 @@ class SettingsStore:
                 node = _section(data, section)
                 for key, value in values.items():
                     node[key] = self._yaml_value(section, key, value)
+
+        return self._write(change)
+
+    def set_phone_confirmation(self, enabled: bool) -> AppConfig:
+        """Настройка доступна только через вкладку «Телефон» в главном окне."""
+
+        def change(data: CommentedMap) -> None:
+            _section(data, "general")["confirm_phone_actions"] = enabled
 
         return self._write(change)
 

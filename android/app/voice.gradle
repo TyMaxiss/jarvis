@@ -1,0 +1,65 @@
+import java.security.MessageDigest
+
+// The phone never downloads code, dictionaries or voice data. Cache the pinned
+// upstream artifacts between builds, outside the source tree and 'clean'.
+def cachedDownload = { taskName, path, digest ->
+    def target = rootProject.file('.gradle/piper/' + path.tokenize('/').last())
+    def sha256 = { file ->
+        def md = MessageDigest.getInstance('SHA-256')
+        file.withInputStream { input ->
+            new java.security.DigestInputStream(input, md).transferTo(OutputStream.nullOutputStream())
+        }
+        md.digest().encodeHex().toString()
+    }
+    tasks.register(taskName) {
+        inputs.property('sha256', digest)
+        outputs.file(target)
+        doLast {
+            if (target.isFile() && sha256(target) == digest) return
+            if (gradle.startParameter.offline) throw new GradleException("Missing or invalid ${target.name}")
+            def url = new URI('https://github.com/k2-fsa/sherpa-onnx/releases/download/' + path)
+            def tmp = new File(temporaryDir, target.name)
+            def connection = url.toURL().openConnection()
+            connection.connectTimeout = 30000
+            connection.readTimeout = 120000
+            connection.inputStream.withCloseable { input -> tmp.withOutputStream { it << input } }
+            if (sha256(tmp) != digest) throw new GradleException("SHA-256 mismatch for ${target.name}")
+            java.nio.file.Files.move(tmp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+}
+
+// 1.13.8 includes eSpeak NG. Sherpa 2.x expects the app to supply phonemes.
+def engine = cachedDownload('downloadSherpa', 'v1.13.8/sherpa-onnx-static-link-onnxruntime-1.13.8.aar',
+        'b22c3fc1b6a45666d28892bb2f7694beeb77a8362d7ebd77c1a5431ec9435471')
+def model = cachedDownload('downloadDmitri', 'tts-models/vits-piper-ru_RU-dmitri-medium.tar.bz2',
+        'c86d0803737de13d441923ff3b3f309482fab8d7af3ec85949942809eb9a3660')
+
+dependencies {
+    implementation files(engine)
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.0'
+}
+
+def assets = layout.buildDirectory.dir('generated/piperAssets')
+def prepare = tasks.register('preparePiper', Sync) {
+    dependsOn model
+    into assets
+    from({ tarTree(resources.bzip2(model.get().outputs.files.singleFile)) }) {
+        include '*/ru_RU-dmitri-medium.onnx', '*/tokens.txt', '*/MODEL_CARD'
+        // English fallback is used by the Russian dictionary for Latin words.
+        include '*/espeak-ng-data/ru_dict', '*/espeak-ng-data/en_dict', '*/espeak-ng-data/intonations'
+        include '*/espeak-ng-data/phon*', '*/espeak-ng-data/lang/zle/ru', '*/espeak-ng-data/lang/gmw/en*'
+        eachFile { path = 'piper/' + path.substring(path.indexOf('/') + 1) }
+        includeEmptyDirs = false
+    }
+    from([rootProject.file('LICENSE'), rootProject.file('licenses')]) {
+        into 'licenses'
+        filesMatching('NOTICE.txt') {
+            filter(org.apache.tools.ant.filters.ReplaceTokens, tokens: [VERSION: android.defaultConfig.versionName])
+        }
+    }
+    inputs.property('version', android.defaultConfig.versionName)
+}
+
+android.sourceSets.main.assets.srcDir(assets)
+tasks.named('preBuild') { dependsOn prepare, engine }

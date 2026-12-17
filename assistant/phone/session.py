@@ -99,10 +99,11 @@ class PhoneSpeech:
 
 
 class PhoneConfirmation:
-    """Подтвердить можно только тапом на этом телефоне и только конкретный вопрос."""
+    """Режим выбирают на ПК. При ручном подтверждении принимаем ответ только на текущий вопрос."""
 
-    def __init__(self, send: Send, timeout: float = 30) -> None:
+    def __init__(self, send: Send, timeout: float = 30, *, ask: bool = True) -> None:
         self._send = send
+        self._ask = ask
         self._timeout = timeout
         self._lock = threading.Lock()
         self._question = ""
@@ -122,6 +123,10 @@ class PhoneConfirmation:
         with self._lock:
             if self._cancelled:
                 return False
+            # Сеанс создан после проверки привязки. Запрещённые шаги исполнитель
+            # отсекает до обращения сюда, и телефон не может менять режим по сети.
+            if not self._ask:
+                return True
             self._question = secrets.token_hex(12)
             self._answer = False
             self._done.clear()
@@ -167,7 +172,8 @@ class PhoneSession:
         self._make_agent = make_agent
         self._mic = Microphone()
         self._speech = PhoneSpeech(self._emit)
-        self._confirmation = PhoneConfirmation(self._emit)
+        cfg = config()
+        self._confirmation = PhoneConfirmation(self._emit, ask=cfg.general.confirm_phone_actions)
         self._pipeline = desktop.for_phone(self._speech)
         self._turn = 0
         self._active = False
@@ -176,7 +182,6 @@ class PhoneSession:
         self._cancelled = threading.Event()
         self._live = False
         self._closed = False
-        cfg = config()
         voice = cfg.voice
         self._loop = VoiceLoop(
             source=self._mic,

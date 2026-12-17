@@ -1031,8 +1031,15 @@ def test_pairing_only_in_main_window(world: SimpleNamespace, monkeypatch: pytest
         assert not controller.state()["phone_enabled"]
         for view in ["overlay", "chat"]:
             assert Api(controller, view).phone_control("enable", loopback.address) is None
+            assert Api(controller, view).phone_control("ask") is None
             assert not controller.phone.enabled
+        assert not main.phone_control("status")["confirm_actions"]
+        assert main.phone_control("ask")["confirm_actions"]
+        assert controller.store.load().general.confirm_phone_actions
+        assert not controller.phone.enabled
         assert main.phone_control("enable", loopback.address)["enabled"]
+        assert main.phone_control("direct")["error"]
+        assert main.phone_control("status")["confirm_actions"]
         assert main.phone_control("qr")["qr"].startswith("data:image/png;base64,")
         assert "qr" not in main.phone_control("status")
         assert "data:image" not in json.dumps(controller.state())
@@ -1040,6 +1047,9 @@ def test_pairing_only_in_main_window(world: SimpleNamespace, monkeypatch: pytest
         controller.window_action("main", "hide")
         assert controller.phone.access.seconds_left == 0
         assert controller.state()["phone_enabled"]
+        main.phone_control("disable")
+        assert not main.phone_control("direct")["confirm_actions"]
+        assert not controller.store.load().general.confirm_phone_actions
     finally:
         controller.stop()
     assert not controller.phone.enabled

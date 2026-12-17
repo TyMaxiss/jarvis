@@ -19,12 +19,13 @@ const poll = async () => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   state = {
-    enabled: false, paired: false, active: false, connected: '', error: '', seconds: 0,
+    enabled: false, confirm_actions: false, paired: false, active: false, connected: '', error: '', seconds: 0,
     addresses: [{ name: 'Ethernet', address: '192.168.0.16' }, { name: 'Wi-Fi', address }],
     address: '', port: 47821,
   }
   call.mockReset().mockImplementation(async (_: string, action: PhoneAction, ip?: string) => {
     if (action === 'enable') state = { ...state, enabled: true, address: ip! }
+    if (action === 'ask' || action === 'direct') state.confirm_actions = action === 'ask'
     if (action === 'qr') {
       state.seconds = 120
       return { ...state, qr: 'data:image/png;base64,abc' }
@@ -49,9 +50,12 @@ describe('Телефон', () => {
     render(<PhonePage />)
     const choice = await screen.findByLabelText('Локальный адрес ПК')
     expect(call.mock.calls.map((c) => c[1])).toEqual(['status'])
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByText(/шаги нейросети выполняются сразу/)).toBeTruthy()
     fireEvent.change(choice, { target: { value: address } })
     await click('Включить доступ')
     expect(call).toHaveBeenCalledWith('phone_control', 'enable', address)
+    expect(screen.queryByRole('switch')).toBeNull()
     expect(screen.queryByRole('img')).toBeNull()
     await click('Показать QR-код')
     await poll()
@@ -67,6 +71,34 @@ describe('Телефон', () => {
     await click('Отвязать')
     await click('Отозвать доступ')
     expect(state.paired || state.enabled).toBe(false)
+  })
+
+  it('позволяет вернуть подтверждение на ПК до включения доступа', async () => {
+    render(<PhonePage />)
+    const ask = await screen.findByRole('switch', { name: 'Подтверждать рискованные действия' })
+    await act(async () => { fireEvent.click(ask) })
+    expect(ask.getAttribute('aria-checked')).toBe('true')
+    await click('Включить доступ')
+    expect(screen.getByText(/попросит подтвердить его на телефоне/)).toBeTruthy()
+    expect(screen.queryByRole('switch')).toBeNull()
+    await click('Отключить доступ')
+    await act(async () => { fireEvent.click(screen.getByRole('switch')) })
+    expect(state.confirm_actions).toBe(false)
+    expect(state.enabled).toBe(false)
+  })
+
+  it('при сохранении подтверждений не запускает подготовку доступа', async () => {
+    render(<PhonePage />)
+    const ask = await screen.findByRole('switch')
+    let saved!: (status: PhoneStatus) => void
+    call.mockImplementationOnce(() => new Promise<PhoneStatus>((resolve) => { saved = resolve }))
+    fireEvent.click(ask)
+    expect(screen.queryByText(/Готовлю распознавание/)).toBeNull()
+    const enable = screen.getByRole('button', { name: 'Включить доступ' })
+    expect(enable.hasAttribute('disabled')).toBe(true)
+    await act(async () => { saved({ ...state, confirm_actions: true }) })
+    expect(enable.hasAttribute('disabled')).toBe(false)
+    expect(ask.getAttribute('aria-checked')).toBe('true')
   })
 
   it('завершает показ по таймеру или при уходе с вкладки', async () => {

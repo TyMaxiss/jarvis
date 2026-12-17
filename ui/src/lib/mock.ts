@@ -427,6 +427,7 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
     window.setTimeout(() => void import('./mockOverlay').then((demo) => demo.startOverlayDemo(emit, new URLSearchParams(window.location.search))), 50)
   }
   const phone: PhoneStatus = {
+    confirm_actions: false,
     enabled: false, paired: false, active: false, connected: '', error: '', address: '', port: 47821, seconds: 0,
     addresses: [{name: 'Wi-Fi', address: '192.168.1.10'}],
   }
@@ -562,6 +563,7 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
       emit({ type: 'voice', payload: { state: 'listening', detail: '' } })
     },
     async phone_control(action, address) {
+      if (!phone.enabled && (action === 'ask' || action === 'direct')) phone.confirm_actions = action === 'ask'
       if (action === 'enable') {
         phone.enabled = true
         phone.address = address ?? ''

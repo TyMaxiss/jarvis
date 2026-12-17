@@ -12,8 +12,8 @@
     <string name="scanner">Наведите камеру на QR-код Джарвиса</string>
     <string name="secure">Код действует 2 минуты. Сканируйте код только со своего ПК.</string>
     <string name="menu">Меню подключения</string>
-    <string name="speech">Озвучивать ответы</string>
-    <string name="mute">Отключить озвучку</string>
+    <string name="speech">Включить голос «Дмитрий»</string>
+    <string name="mute">Выключить голос «Дмитрий»</string>
     <string name="retry">Подключиться снова</string>
     <string name="once">Команда</string>
     <string name="live">Полу-Live</string>
@@ -24,7 +24,7 @@
     <string name="live_info">Говорите без имени и перебивайте ответ. Для завершения скажите «стоп».</string>
     <string name="active_info">Нажмите на сферу, чтобы остановить</string>
     <string name="privacy">Голос распознаётся на ПК. Текст может получить облачная модель. Экран передаётся только по вашей просьбе.</string>
-    <string name="offline_voice">Ответы пока только текстом. Для озвучки установите русский офлайн-голос в настройках синтеза речи Android.</string>
+    <string name="offline_voice">Не удалось озвучить ответ голосом «Дмитрий». Ответ показан текстом.</string>
     <string name="forget">Забыть ПК</string>
     <string name="forget_pc">Телефон удалит ключ. Чтобы отозвать доступ и на компьютере, нажмите «Отвязать» на вкладке «Телефон».</string>
     <string name="dismiss">Отмена</string>
