@@ -64,6 +64,13 @@ describe('Голос не запустился', () => {
   })
 })
 
+it('главная не запрашивает состояние телефона и не показывает управление доступом', async () => {
+  const state = await createMockApi(() => {}).get_state()
+  render(<Home state={{ ...state, phone_enabled: true }} onOpenSettings={() => {}} />)
+  expect(call.mock.calls.map(([method]) => method)).not.toContain('phone_control')
+  expect(screen.queryByRole('button', { name: 'Отключить доступ' })).toBeNull()
+})
+
 describe('Кнопка микрофона', () => {
   async function stateWith(voiceState: AppState['voice']['state'], busy = false, enabled = true): Promise<AppState> {
     const state = await createMockApi(() => {}).get_state()

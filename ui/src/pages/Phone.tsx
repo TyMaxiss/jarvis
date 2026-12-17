@@ -48,21 +48,6 @@ function usePhone() {
   return { phone, busy, error, run }
 }
 
-export function PhoneBanner() {
-  const { phone, run, busy } = usePhone()
-  if (!phone?.enabled) return null
-  return (
-    <div className="flex items-center gap-3 rounded-card border border-accent/30 bg-accent/10 px-4 py-3 text-[13px]">
-      <Smartphone size={17} className="text-accent" />
-      <span className="flex-1">{phone.connected
-        ? `Телефон ${phone.connected} · ${phone.active ? 'голосовой сеанс' : 'подключён'}`
-        : 'Доступ с телефона включён · жду подключения'}</span>
-      {phone.active && <Button variant="danger" onClick={() => void run('stop')}>Остановить</Button>}
-      <Button disabled={busy} onClick={() => void run('disable')}>Отключить доступ</Button>
-    </div>
-  )
-}
-
 export function PhonePage() {
   const { phone, run, busy, error } = usePhone()
   const [selected, setSelected] = useState('')

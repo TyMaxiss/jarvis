@@ -5,7 +5,7 @@ import type { PhoneAction, PhoneStatus } from '../lib/types'
 const { call } = vi.hoisted(() => ({ call: vi.fn() }))
 vi.mock('../lib/bridge', () => ({ call }))
 
-import { PhoneBanner, PhonePage } from './Phone'
+import { PhonePage } from './Phone'
 
 let state: PhoneStatus
 const address = '192.168.0.22'
@@ -29,7 +29,9 @@ beforeEach(() => {
       state.seconds = 120
       return { ...state, qr: 'data:image/png;base64,abc' }
     }
-    if (action === 'forget' || action === 'disable') state.enabled = false
+    if (action === 'forget' || action === 'disable') {
+      state = { ...state, enabled: false, active: false, connected: '', address: '', seconds: 0 }
+    }
     if (action === 'forget') state.paired = false
     if (action === 'stop') state.active = false
     if (action === 'cancel') state.seconds = 0
@@ -88,13 +90,14 @@ describe('Телефон', () => {
     expect(screen.getByText(/Не вижу локальной сети/)).toBeTruthy()
   })
 
-  it('быстрая остановка на главной не удаляет привязку', async () => {
+  it('остановка и отключение доступа на вкладке телефона сохраняют привязку', async () => {
     state = { ...state, enabled: true, paired: true, active: true, connected: '192.168.0.95' }
-    render(<PhoneBanner />)
-    await screen.findByText(/голосовой сеанс/)
+    render(<PhonePage />)
+    await screen.findByText('Голосовой сеанс')
     await click('Остановить')
+    expect(screen.getByText('Готов к командам')).toBeTruthy()
     await click('Отключить доступ')
-    expect(state.active || state.enabled).toBe(false)
+    expect(screen.getByText('Доступ выключен')).toBeTruthy()
     expect(state.paired).toBe(true)
   })
 })

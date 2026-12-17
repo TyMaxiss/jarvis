@@ -306,7 +306,8 @@ def test_interface_with_real_python(
 
     # Главная: состояние пришло из Python.
     assert "Жду" in results["heading"] and results["llmCard"] == "DeepSeek"
-    assert results["phoneQR"] and results["phoneCancelled"] and not results["phoneInSettings"]
+    assert results["phoneQR"] and results["phoneCancelled"]
+    assert not results["phoneOnHome"] and not results["phoneInSettings"]
     assert results["go"] == "deepseek-v4.1-flash-fast"
     assert results["paid"] == "deepseek-v4.1-flash-ultra-fast"
     assert results["live"] and not results["afterStop"]

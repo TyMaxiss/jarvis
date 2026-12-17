@@ -21,14 +21,12 @@ import { Badge, Button, Card, CardTitle, IconButton, Keys, ProgressBar, Slider, 
 import { call } from '../lib/bridge'
 import { countdown, durationText, formatMs, isListening, momentText, plural, voiceLabel } from '../lib/format'
 import type { AlarmItem, AppState, RecentItem } from '../lib/types'
-import { PhoneBanner } from './Phone'
 import { UpdateBanner } from './Updates'
 
 export function Home({ state, onOpenSettings }: { state: AppState; onOpenSettings: () => void }) {
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-5 p-7">
       {state.update.release && <UpdateBanner update={state.update} />}
-      {state.phone_enabled && <PhoneBanner />}
       <Hero state={state} />
       {state.timers.length > 0 && <TimersCard timers={state.timers} />}
       <div className="grid grid-cols-3 gap-5">

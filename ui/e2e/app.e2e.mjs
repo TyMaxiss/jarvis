@@ -44,9 +44,12 @@ try {
   results.phoneQR = await qr.evaluate((img) => img.complete && img.naturalWidth >= 200)
   await main.screenshot({ path: `${shots}/e2e-phone-qr.png` })
   await sidebar.getByRole('button', { name: 'Главная' }).click()
-  await main.getByText(/Доступ с телефона включён/).waitFor()
+  await main.getByRole('button', { name: 'Начать диалог' }).waitFor()
+  await phone.getByTitle('Доступ с телефона включён').waitFor()
   await main.waitForFunction(async () => !(await window.pywebview.api.phone_control('status')).seconds)
   results.phoneCancelled = true
+  results.phoneOnHome = await main.getByRole('button', { name: 'Отключить доступ' }).isVisible()
+  await main.screenshot({ path: `${shots}/e2e-home-phone-enabled.png`, animations: 'disabled' })
   await phone.click()
   await main.getByRole('button', { name: 'Отключить доступ' }).click()
   await main.getByText('Доступ выключен', { exact: true }).waitFor()
