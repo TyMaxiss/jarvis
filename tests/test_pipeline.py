@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -12,7 +13,7 @@ import pytest
 from pydantic import Field
 
 from assistant.actions.executor import ActionExecutor
-from assistant.actions.registry import ActionError, ActionRegistry
+from assistant.actions.registry import ActionError, ActionRegistry, Risk
 from assistant.commands.loader import Command, CommandStore
 from assistant.config import MatcherConfig
 from assistant.journal import ActionJournal
@@ -45,13 +46,26 @@ PACK = """
 
 - id: shutdown
   phrases: ["выключи компьютер"]
+  steps:
+    - shutdown: {}
+
+- id: close_all_apps
+  phrases: ["закрой все программы"]
+  reply: "{result}"
+  steps:
+    - close_all_apps: {}
+
+- id: check_time
+  phrases: ["проверь часы"]
   confirm: true
   steps:
     - get_time: {}
 """
 
 
-def build(tmp_path: Path, confirm_answer: bool = True) -> tuple[Pipeline, RecordingSpeaker, list[str]]:
+def build(
+    tmp_path: Path, confirm_answer: bool = True, *, close_all: Callable[[], str] | None = None
+) -> tuple[Pipeline, RecordingSpeaker, list[str]]:
     calls: list[str] = []
     reg = ActionRegistry()
 
@@ -64,6 +78,16 @@ def build(tmp_path: Path, confirm_answer: bool = True) -> tuple[Pipeline, Record
     def get_time() -> str:
         calls.append("time")
         return "Сейчас 12:00"
+
+    @reg.action("shutdown", "Выключить компьютер", risk=Risk.CONFIRM)
+    def shutdown() -> str:
+        calls.append("shutdown")
+        return "Тестовое выключение"
+
+    @reg.action("close_all_apps", "Закрыть программы")
+    def close_all_apps() -> str:
+        calls.append("close_all_apps")
+        return close_all() if close_all else "Закрыто"
 
     @reg.action("open_app", "Открыть")
     def open_app(name: str) -> str:
@@ -225,6 +249,14 @@ def pipeline_commands(tmp_path: Path) -> list[Command]:
 
     @reg.action("get_time", "Время")
     def get_time() -> str:
+        return ""
+
+    @reg.action("shutdown", "Выключить компьютер", risk=Risk.CONFIRM)
+    def shutdown() -> str:
+        return ""
+
+    @reg.action("close_all_apps", "Закрыть программы")
+    def close_all_apps() -> str:
         return ""
 
     @reg.action("open_app", "Открыть")

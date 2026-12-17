@@ -289,7 +289,8 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         visible(R.id.transcript, false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         render();
-        link.send("listen", "id", turn, "mode", live ? "live" : "once", "voice_live", true);
+        link.send("listen", "id", turn, "mode", live ? "live" : "once",
+                "voice_live", true, "save_choices", true);
     }
 
     private void stop() {
@@ -382,6 +383,9 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
             case "confirm":
                 confirm(msg.optString("question"), text);
                 break;
+            case "save":
+                askToSave(msg.optString("question"), text);
+                break;
             case "confirmed":
                 if (question.equals(msg.optString("question"))) dismissQuestion();
                 break;
@@ -445,8 +449,31 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         confirmation.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
     }
 
+    private void askToSave(String key, String text) {
+        if (!active || !foreground || key.isEmpty() || text.isEmpty()) return;
+        dismissQuestion();
+        question = key;
+        confirmation = new AlertDialog.Builder(this)
+                .setTitle(R.string.save_question)
+                .setView(R.layout.save_dialog)
+                .setOnCancelListener(dialog -> chooseSave(key, "leave")).show();
+        ((TextView) confirmation.findViewById(R.id.document)).setText(text);
+        confirmation.findViewById(R.id.save_document).setOnClickListener(v -> chooseSave(key, "save"));
+        confirmation.findViewById(R.id.discard_changes).setOnClickListener(v -> chooseSave(key, "discard"));
+        confirmation.findViewById(R.id.leave_on_pc).setOnClickListener(v -> chooseSave(key, "leave"));
+    }
+
+    private void chooseSave(String key, String choice) {
+        if (!question.equals(key)) return;
+        if (active && foreground && !stopping) {
+            link.send("save_answer", "id", turn, "question", key, "choice", choice);
+        }
+        dismissQuestion();
+    }
+
     private void answer(String key, boolean yes) {
-        if (active && foreground && question.equals(key)) {
+        if (!question.equals(key)) return;
+        if (active && foreground && !stopping) {
             link.send("answer", "id", turn, "question", key, "yes", yes);
         }
         dismissQuestion();

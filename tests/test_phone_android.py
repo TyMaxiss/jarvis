@@ -12,12 +12,14 @@ from typing import Any
 import numpy as np
 import pytest
 
+from assistant.actions import closing
 from assistant.config import AppConfig
 from assistant.phone import server
 from assistant.phone.access import Access, pairing_image
 from assistant.phone.server import PhoneServer
 from assistant.phone.session import PhoneSession
 from assistant.tts.base import RoutedSpeaker
+from tests.closing_fakes import FakeApps
 from tests.conftest import wait_until
 from tests.test_pipeline import build
 from tests.voice_fakes import FakeSTT, FakeVAD, blocks, silence, speech
@@ -28,7 +30,8 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pc, speaker, actions = build(tmp_path)
+    windows = FakeApps(monkeypatch, count=3)
+    pc, speaker, actions = build(tmp_path, close_all=closing.close_all_apps)
     local = SimpleNamespace(name="loop", address="127.0.0.1", accepts=lambda peer: peer == "127.0.0.1")
     monkeypatch.setattr(server, "interfaces", lambda: [local])
     cfg = AppConfig()
@@ -56,6 +59,7 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
             5212: "Который час?",
             5214: "Выключи компьютер",
             5215: "Включи режим диалога",
+            5217: "Закрой все программы",
         }
     )
     counter: dict[int, int] = {}
@@ -86,15 +90,15 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
                 if message["type"] == "played":
                     played.append(message["utterance"])
                 control(message)
-                if message["type"] == "stop" and message["id"] == 4:
+                if message["type"] == "stop" and message["id"] == 6:
                     threading.Thread(target=restart, daemon=True).start()
 
             monkeypatch.setattr(session, "control", record_playback)
 
             def audio(turn: int, pcm: bytes) -> None:
                 counter[turn] = counter.get(turn, 0) + 1
-                if counter[turn] == 3 and turn in (1, 2, 3):
-                    utterance = {1: 5212, 2: 5211, 3: 5215}[turn]
+                if counter[turn] == 3 and turn in (1, 2, 3, 4, 5):
+                    utterance = {1: 5212, 2: 5211, 3: 5214, 4: 5217, 5: 5215}[turn]
                     for part in blocks(np.concatenate([speech(utterance, 736), silence(850)])):
                         receive(turn, part.tobytes())
                 else:
@@ -129,14 +133,15 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
             timeout=930,
         )
         assert "OK (1 test)" in result.stdout, result.stdout + result.stderr
-        assert all(counter[turn] >= 3 for turn in (1, 2, 3))
-        assert played == [1, 2]
+        assert all(counter[turn] >= 3 for turn in (1, 2, 3, 4, 5))
+        assert played == [1, 2, 3, 4]
+        assert windows.invocations == [(1001, "Сохранить"), (1002, "Не сохранять")]
         assert parts == [0, 1]
         assert len(calls) == 1 and calls[0]["input"] == "Сейчас 12:00"
         assert calls[0]["voice"] == "marin" and calls[0]["speed"] == 1.15
         assert wait_until(lambda: not host.status()["connected"])
         assert len(sessions) == 3 and not sessions[1].active
-        # В тестовом наборе «выключи компьютер» помечено confirm: true и вызывает безопасный get_time.
-        assert actions == ["time", "volume:40", "volume:40", "time", "time"] and not speaker.said
+        assert actions == ["time", "volume:40", "close_all_apps", "volume:40", "time", "shutdown"]
+        assert not speaker.said
     finally:
         host.disable(forget=True)

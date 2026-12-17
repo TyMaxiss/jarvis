@@ -28,7 +28,7 @@ pytestmark = [
 ]
 
 if sys.platform == "win32":
-    from assistant.actions import winapi
+    from assistant.actions import closing, winapi
     from assistant.actions.apps import AppIndex, scan_installed_apps
     from assistant.actions.input import press_hotkey, text_events, type_unicode
     from assistant.actions.registry import ActionError, ActionRegistry
@@ -44,6 +44,7 @@ if sys.platform == "win32":
         wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
     )  # fmt: skip
     user32.DestroyWindow.argtypes = (wintypes.HWND,)
+    user32.EnableWindow.argtypes = (wintypes.HWND, wintypes.BOOL)
     user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
     user32.IsWindow.argtypes = (wintypes.HWND,)
     user32.IsZoomed.argtypes = (wintypes.HWND,)
@@ -429,9 +430,9 @@ class Form:
     прошлого теста, вызывал бы процедуру уже удалённого объекта.
     """
 
-    SAVE, CANCEL, REMEMBER = 101, 102, 103
+    SAVE, CANCEL, REMEMBER, DISCARD = 101, 102, 103, 104
 
-    def __init__(self) -> None:
+    def __init__(self, owner: int | None = None) -> None:
         self.clicked: list[int] = []
         # Ссылка на процедуру окна держится, пока окно живо: иначе её соберёт сборщик мусора.
         self._proc = WNDPROC(self._window_proc)
@@ -443,13 +444,18 @@ class Form:
         window_class.hbrBackground = 6  # COLOR_WINDOW + 1
         assert user32.RegisterClassW(ctypes.byref(window_class)), f"RegisterClassW: {ctypes.get_last_error()}"
         self.hwnd = user32.CreateWindowExW(
-            0, self.class_name, "Проверка экрана", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 200, 640, 260,
-            None, None, self.instance, None,
+            0, self.class_name, "Проверка экрана", (0x80000000 if owner else WS_OVERLAPPEDWINDOW),
+            200, 200, 640, 260, owner, None, self.instance, None,
         )  # fmt: skip
         assert self.hwnd, f"CreateWindowExW: ошибка {ctypes.get_last_error()}"
         self.save = self._control("BUTTON", "Сохранить", 0, 20, 20, self.SAVE)
         self.cancel = self._control("BUTTON", "Отмена", 0, 160, 20, self.CANCEL)
-        self.remember = self._control("BUTTON", "Запомнить меня", BS_AUTOCHECKBOX, 20, 80, self.REMEMBER)
+        if owner:
+            self._control("BUTTON", "Не сохранять", 0, 300, 20, self.DISCARD)
+            self._control("STATIC", "Сохранить изменения?", 0, 20, 80, 105)
+        else:
+            self.remember = self._control("BUTTON", "Запомнить меня", BS_AUTOCHECKBOX, 20, 80, self.REMEMBER)
+        winapi.api().ShowWindow(self.hwnd, 5)
         pump(0.2)
 
     def _control(self, kind: str, text: str, style: int, x: int, y: int, control_id: int) -> int:
@@ -522,6 +528,29 @@ class TestScreen:
         assert "CheckBox «Запомнить меня»" in text
         image = screen.take_image()
         assert image is not None and image[:2] == b"\xff\xd8"
+
+    @pytest.mark.parametrize(("choice", "expected"), [("save", Form.SAVE), ("discard", Form.DISCARD)])
+    def test_owned_save_prompt_uses_uia(self, form: Form, choice: str, expected: int) -> None:
+        # Изолированные окна теста. Чужие программы не перечисляем и не закрываем.
+        user32.EnableWindow(form.hwnd, False)
+        popup = Form(owner=form.hwnd)
+        try:
+            window = winapi.window_info(form.hwnd)
+            assert closing._popup(window) == popup.hwnd
+            ui = WindowsDesktop()
+            controls = while_pumping(lambda: ui.dialog_elements(popup.hwnd))
+            assert closing._recognize(window.title, "Проверка экрана", controls), controls
+
+            def answer(text: str, valid: Callable[[], bool]) -> str:
+                assert "Проверка экрана" in text and valid()
+                return choice
+
+            assert while_pumping(lambda: closing._respond(ui, window, popup.hwnd, answer, threading.Event()))
+            pump(0.3)
+            assert popup.clicked == [expected] and not form.clicked
+        finally:
+            user32.EnableWindow(form.hwnd, True)
+            popup.close()
 
     def test_click_element_presses_button_and_toggles_checkbox(self, form: Form) -> None:
         screen = Screen(WindowsDesktop(skip_own=False))

@@ -31,6 +31,8 @@ class Decision:
 
     verdict: Verdict
     reason: str = ""
+    # Обязательный вопрос нельзя пропустить даже в режиме прямого управления с телефона.
+    required_question: str = ""
 
 
 def _close_app_rule(args: BaseModel) -> Decision | None:
@@ -64,12 +66,23 @@ SHELL_DENYLIST: tuple[tuple[re.Pattern[str], str], ...] = tuple(
 )
 
 
+_SHUTDOWN = Decision(Verdict.CONFIRM, required_question="Выключить компьютер?")
+_SHELL_SHUTDOWN = re.compile(
+    r"\b(?:stop-computer|win32shutdown(?:tracker)?|exitwindowsex|initiatesystemshutdown(?:ex)?[aw]?)\b"
+    r"|\bshutdown(?:\.exe)?\b[^|;&\n]*?[-/](?:s|sg|p)\b"
+    r"|\.shutdown\s*\(",
+    re.IGNORECASE,
+)
+
+
 def _shell_rule(args: BaseModel) -> Decision | None:
     """Опасная команда запрещена; любая другая и так требует подтверждения (риск confirm)."""
     command = str(getattr(args, "command", ""))
     for pattern, what in SHELL_DENYLIST:
         if pattern.search(command):
             return Decision(Verdict.FORBID, f"опасная команда: {what}")
+    if _SHELL_SHUTDOWN.search(command):
+        return _SHUTDOWN
     return None
 
 
@@ -106,9 +119,11 @@ class SafetyPolicy:
         """Возвращает самое строгое из решений: по уровню риска и по правилам аргументов."""
         if action.name in self._forbidden or action.risk is Risk.FORBIDDEN:
             return Decision(Verdict.FORBID, "действие запрещено")
+        if action.name == "shutdown":
+            return _SHUTDOWN
         decision = Decision(Verdict.CONFIRM if action.risk is Risk.CONFIRM else Verdict.ALLOW)
         rule = _ARG_RULES.get(action.name)
         extra = rule(args) if rule else None
-        if extra and _SEVERITY[extra.verdict] > _SEVERITY[decision.verdict]:
+        if extra and (extra.required_question or _SEVERITY[extra.verdict] > _SEVERITY[decision.verdict]):
             return extra
         return decision

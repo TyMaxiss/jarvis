@@ -73,6 +73,7 @@ class _Phrase:
     tail_slot: str | None = None  # строковый слот в конце шаблона
     anchor: tuple[str, ...] = ()  # слова шаблона прямо перед хвостовым слотом
     elements: tuple[tuple[str, str], ...] = ()  # ("word", слово) или ("slot", имя) по порядку
+    exact_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -272,12 +273,14 @@ class Matcher:
     def _compile(self, command: Command, source: str) -> _Phrase | None:
         """Нормализует фразу; шаблон со слотами превращает в регулярное выражение."""
         parts = PLACEHOLDER_RE.split(source)
+        # «Открой все программы» и «не закрой все окна» опасно исправлять на массовое закрытие.
+        exact_only = any(step.action == "close_all_apps" for step in command.steps)
         if len(parts) == 1:
             text = self._normalizer.normalize(source)
             if not text:
                 log.warning("Фраза «%s» команды %s пуста после нормализации", source, command.id)
                 return None
-            return _Phrase(command, source, text, skeleton(text))
+            return _Phrase(command, source, text, skeleton(text), exact_only=exact_only)
 
         regex_parts: list[str] = []
         display: list[str] = []
@@ -304,6 +307,7 @@ class Matcher:
         text = " ".join(display)
         return _Phrase(
             command=command,
+            exact_only=exact_only,
             source=source,
             text=text,
             skeleton=skeleton(text),
@@ -407,6 +411,8 @@ class Matcher:
             if phrase.regex is None:
                 if phrase.text == text:
                     candidate = Candidate(command, 100.0, phrase.source, "exact")
+                elif phrase.exact_only:
+                    continue
                 else:
                     score = _fuzzy_score(text, text_skeleton, phrase)
                     candidate = Candidate(command, score, phrase.source, "fuzzy")
@@ -424,6 +430,8 @@ class Matcher:
                 templates.append(candidate)
                 if _numbers_only(phrase):
                     numeric.append(candidate)
+                continue
+            if phrase.exact_only:
                 continue
             aligned = _align_template(phrase.elements, words, command.slots)
             if aligned is not None and aligned[0] >= self._config.threshold:

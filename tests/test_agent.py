@@ -172,6 +172,19 @@ def test_tools_come_from_registry_without_say_and_forbidden(tmp_path: Path) -> N
     assert names == ["open_app", "volume_set", "shutdown", "slow", "describe_screen"]
 
 
+@pytest.mark.parametrize("live", [True, False])
+def test_model_cannot_guess_mass_close(tmp_path: Path, live: bool) -> None:
+    world = World(tmp_path, [tool_reply(("close_all_apps", {})), text_reply("Хорошо.")])
+
+    @world.registry.action("close_all_apps", "Закрыть все программы")
+    def close_all_apps() -> str:
+        pytest.fail("Закрытие всех программ без точной команды")
+
+    result = world.agent.run("не закрывай все программы", live=live)
+    assert "close_all_apps" not in {tool["function"]["name"] for tool in world.fake.requests[0]["tools"]}
+    assert result.steps[0].status == "forbidden" and not world.calls
+
+
 def test_forbidden_action_is_refused_to_model(tmp_path: Path) -> None:
     w = World(tmp_path, [tool_reply(("format_disk", {"drive": "C:"})), text_reply("Это запрещено.")])
     result = w.agent.run("отформатируй диск це")

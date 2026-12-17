@@ -106,6 +106,22 @@ def test_declined_confirmation_runs_nothing(reg: ActionRegistry, calls: Calls, t
     assert {e["status"] for e in journal_entries(journal)} == {"cancelled"}
 
 
+def test_shutdown_in_renamed_macro_cannot_use_auto_approval(
+    reg: ActionRegistry, calls: Calls, tmp_path: Path
+) -> None:
+    class Phone(StaticConfirmer):
+        def confirm_optional(self, question: str) -> bool:
+            return True
+
+    phone = Phone(False)
+    executor, _, journal = make_executor(reg, tmp_path)
+    planned = executor.plan([("say", {"text": "пока"}), ("shutdown", {})])
+    result = executor.run(planned, source="phone", confirmer=phone, question="Проверить время?")
+    assert result.status is StepStatus.CANCELLED
+    assert phone.questions == ["Выключить компьютер? Проверить время?"] and not calls.log
+    assert [entry["status"] for entry in journal_entries(journal)] == ["cancelled", "cancelled"]
+
+
 def test_command_level_confirm(reg: ActionRegistry, calls: Calls, tmp_path: Path) -> None:
     executor, confirmer, _ = make_executor(reg, tmp_path, answer=False)
     result = executor.run(executor.plan([("say", {"text": "x"})]), source="local", require_confirm=True,

@@ -41,7 +41,8 @@ _TIMEOUT_REPLY = "Не успел выполнить задачу вовремя
 _STEP_LIMIT_REPLY = "Задача оказалась слишком длинной, я остановился."
 _CANCELLED_TOOL = "Отменено пользователем"
 # Ответ модели и так озвучивается: отдельный инструмент «сказать» ей не нужен.
-_HIDDEN_TOOLS = ("say",)
+# Массовое закрытие доступно по явной локальной команде, без догадок модели.
+_HIDDEN_TOOLS = ("say", "close_all_apps")
 _SCREEN_TOOLS = ("describe_screen", "get_active_window", "click_screen")
 _SENTENCE_END = re.compile(r"[.!?…]+[»\")]*\s+")
 # Исходы шага, о которых модели сообщается как об ошибке (Claude: tool_result с is_error).

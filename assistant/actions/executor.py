@@ -173,7 +173,19 @@ class ActionExecutor:
             text = question or "Выполнить: " + "; ".join(s.action.description for s in planned)
             if reasons:
                 text += f" ({', '.join(sorted(reasons))})"
-            if not (confirmer or self.confirmer).confirm(text):
+            # Вопрос о выключении должен быть виден и в сценарии с произвольным названием.
+            required = next((d.required_question for d in decisions if d.required_question), "")
+            approver = confirmer or self.confirmer
+            if required:
+                text = (
+                    required
+                    if len(planned) == 1 and planned[0].action.name == "shutdown"
+                    else f"{required} {text}"
+                )
+                ask = approver.confirm
+            else:
+                ask = getattr(approver, "confirm_optional", approver.confirm)
+            if not ask(text):
                 log.info("Пользователь не подтвердил: %s", text)
                 for step in planned:
                     self._journal(step, StepStatus.CANCELLED, "не подтверждено", 0.0, context)

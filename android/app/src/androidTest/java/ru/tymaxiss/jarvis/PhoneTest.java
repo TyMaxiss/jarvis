@@ -3,6 +3,7 @@ package ru.tymaxiss.jarvis;
 import static org.junit.Assert.*;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -30,6 +31,7 @@ import org.junit.runner.RunWith;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -57,8 +59,9 @@ public class PhoneTest implements Link.Listener {
             JSONObject message = messages.poll(20, TimeUnit.SECONDS);
             assertNotNull("Timed out waiting for " + kind, message);
             if (!message.has("type")) fail(failure);
-            assertNotEquals("Unexpected permission dialog", "confirm", message.getString("type"));
             if (message.getString("type").equals(kind)) return message;
+            assertNotEquals("Unexpected permission dialog", "confirm", message.getString("type"));
+            assertNotEquals("Unexpected save dialog", "save", message.getString("type"));
         }
         throw new AssertionError(kind);
     }
@@ -95,11 +98,20 @@ public class PhoneTest implements Link.Listener {
         fail(step);
     }
 
-    private static void shot(MainActivity activity) {
-        View view = activity.getWindow().getDecorView();
+    private static AlertDialog dialog(MainActivity activity) {
+        try {
+            Field field = MainActivity.class.getDeclaredField("confirmation");
+            field.setAccessible(true);
+            return (AlertDialog) field.get(activity);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void shot(MainActivity activity, View view, String name) {
         Bitmap bitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
         view.draw(new Canvas(bitmap));
-        try (FileOutputStream stream = activity.openFileOutput("command.png", Context.MODE_PRIVATE)) {
+        try (FileOutputStream stream = activity.openFileOutput(name, Context.MODE_PRIVATE)) {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream);
         } catch (IOException e) {
             throw new AssertionError(e);
@@ -164,12 +176,46 @@ public class PhoneTest implements Link.Listener {
             app.onActivity(a -> {
                 assertFalse(a.findViewById(R.id.voice_note).isShown());
                 assertTrue(((TextView) a.findViewById(R.id.author)).getText().toString().contains("OpenAI · Marin"));
-                shot(a);
+                shot(a, a.getWindow().getDecorView(), "command.png");
                 a.findViewById(R.id.sound).performClick();
                 a.findViewById(R.id.orb).performClick();
             });
             waitFor(app, a -> ((TextView) a.findViewById(R.id.reply)).getText().toString().contains("Громкость 40")
                     && a.findViewById(R.id.live).isEnabled(), "muted reply");
+
+            // The PC fixture only records calls. It never powers down or closes a real program.
+            app.onActivity(a -> a.findViewById(R.id.orb).performClick());
+            waitFor(app, a -> dialog(a) != null && dialog(a).isShowing(), "shutdown prompt");
+            app.onActivity(a -> {
+                AlertDialog ask = dialog(a);
+                TextView text = ask.findViewById(android.R.id.message);
+                assertEquals("Выключить компьютер?", text.getText().toString());
+                ask.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            });
+            waitFor(app, a -> a.findViewById(R.id.live).isEnabled() && "Отменено".contentEquals(
+                    ((TextView) a.findViewById(R.id.reply)).getText()), "shutdown refused");
+            app.onActivity(a -> a.findViewById(R.id.orb).performClick());
+            int[] choices = {R.id.save_document, R.id.discard_changes, R.id.leave_on_pc};
+            for (int i = 0; i < choices.length; ++i) {
+                String filename = "Файл " + (i + 1) + ".txt";
+                int choice = choices[i];
+                waitFor(app, a -> {
+                    AlertDialog ask = dialog(a);
+                    if (ask == null || !ask.isShowing() || ask.getWindow().getDecorView().getWidth() == 0) {
+                        return false;
+                    }
+                    TextView text = ask.findViewById(R.id.document);
+                    return text != null && text.getText().toString().contains(filename);
+                }, "save prompt for " + filename);
+                app.onActivity(a -> {
+                    AlertDialog ask = dialog(a);
+                    if (choice == R.id.save_document) shot(a, ask.getWindow().getDecorView(), "save.png");
+                    assertTrue(ask.findViewById(choice).performClick());
+                });
+            }
+            waitFor(app, a -> dialog(a) == null && a.findViewById(R.id.live).isEnabled()
+                    && ((TextView) a.findViewById(R.id.reply)).getText().toString().contains("осталось"),
+                    "left last document on PC");
             app.onActivity(a -> {
                 a.findViewById(R.id.sound).performClick();
                 assertTrue(a.findViewById(R.id.once).isSelected());
@@ -223,7 +269,9 @@ public class PhoneTest implements Link.Listener {
             assertEquals("Сейчас 12:00", until("say").getString("text"));
             until("listening");
             say(client, 5214);
-            // A command marked confirm:true must complete on the authenticated link without a tap.
+            JSONObject question = until("confirm");
+            assertEquals("Выключить компьютер?", question.getString("text"));
+            client.send("answer", "id", 1, "question", question.getString("question"), "yes", true);
             assertTrue(until("result").getBoolean("ok"));
             until("listening");
             client.send("stop", "id", 1);

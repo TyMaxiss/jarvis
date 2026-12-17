@@ -34,6 +34,10 @@
     <string name="dismiss">Отмена</string>
     <string name="yes">Выполнить</string>
     <string name="question">Разрешить действие на ПК?</string>
+    <string name="save_question">Несохранённые изменения</string>
+    <string name="save_document">Сохранить</string>
+    <string name="discard_changes">Не сохранять</string>
+    <string name="leave_on_pc">Оставить на ПК</string>
     <string name="linked">Подключено</string>
     <string name="connecting">Подключаюсь…</string>
     <string name="local">Локальная сеть</string>

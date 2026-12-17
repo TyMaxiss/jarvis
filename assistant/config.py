@@ -65,7 +65,7 @@ class GeneralConfig(_Section):
     check_updates: bool = Field(True, description="Раз в сутки проверять, не вышла ли новая версия")
     phone_address: str = Field("", description="Локальный IPv4 для доступа с телефона. Пусто — выключен")
     confirm_phone_actions: bool = Field(
-        False, description="Спрашивать на привязанном телефоне перед рискованными действиями"
+        False, description="Подтверждать рискованные действия на телефоне. Выключение подтверждается всегда"
     )
 
 

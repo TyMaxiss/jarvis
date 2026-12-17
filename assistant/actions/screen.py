@@ -472,6 +472,43 @@ class WindowsDesktop:
 
         return self._call(work, "Окно не ответило вовремя: не удалось прочитать его элементы")
 
+    def dialog_elements(self, hwnd: int) -> list[Element]:
+        """Полные подписи элементов одного диалога, без снимка экрана."""
+        return self._call(
+            lambda uia: [e for e, _ in uia.elements(hwnd, full_names=True)],
+            "Не удалось прочитать диалог вовремя",
+        )
+
+    def invoke_dialog_button(
+        self, hwnd: int, choose: Callable[[list[Element]], Element | None], valid: Callable[[], bool]
+    ) -> bool:
+        """Только Invoke выбранной кнопки. Никаких щелчков по координатам или смены фокуса."""
+        started = threading.Event()
+        deadline = time.monotonic() + self._timeout
+
+        def work(uia: _Uia) -> bool:
+            pairs = uia.elements(hwnd, full_names=True)
+            button = choose([e for e, _ in pairs])
+            if button is None or button.kind != "Button" or not button.enabled:
+                return False
+            native = next(item for e, item in pairs if e is button)
+            unknown = native.GetCurrentPattern(UIA_INVOKE_PATTERN)
+            if not unknown:
+                return False
+            pattern = unknown.QueryInterface(uia.module.IUIAutomationInvokePattern)
+            # Подвисший провайдер UIA может вернуться уже после таймаута или остановки.
+            if not valid() or time.monotonic() >= deadline:
+                return False
+            started.set()
+            pattern.Invoke()
+            return True
+
+        try:
+            return self._call(work, "Диалог не ответил вовремя", started=started)
+        except _Late:
+            # Например, «Сохранить» открыло модальное «Сохранить как». Не нажимаем повторно.
+            return started.is_set()
+
     def press(self, hwnd: int, choose: Callable[[list[Element]], Element]) -> tuple[Element, str]:
         """Находит элемент (choose выбирает из видимых) и нажимает его."""
         chosen: list[Element] = []
@@ -596,7 +633,7 @@ class _Uia:
         self.automation = None
         self.module = None
 
-    def elements(self, hwnd: int) -> list[tuple[Element, Any]]:
+    def elements(self, hwnd: int, *, full_names: bool = False) -> list[tuple[Element, Any]]:
         """Видимые элементы окна (представление «элементы управления») с их объектами COM."""
         automation = self.automation
         root = automation.ElementFromHandle(hwnd)
@@ -611,9 +648,10 @@ class _Uia:
         for index in range(found.Length):
             item = found.GetElement(index)
             box = item.CachedBoundingRectangle
+            name = item.CachedName or ""
             element = Element(
                 kind=CONTROL_TYPES.get(item.CachedControlType, "Custom"),
-                name=clean_name(item.CachedName or ""),
+                name=name if full_names else clean_name(name),
                 rect=Rect(box.left, box.top, box.right, box.bottom),
                 enabled=bool(item.CachedIsEnabled),
             )

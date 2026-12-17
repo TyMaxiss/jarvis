@@ -39,6 +39,11 @@ def ids(result) -> list[str]:
         ("который час", "time"),
         ("закрой вкладку", "close_tab"),
         ("закрой окно", "window_close"),
+        ("Джарвис, закрой все программы, пожалуйста!", "close_all_apps"),
+        ("закрой все приложения", "close_all_apps"),
+        ("закрой все окна", "close_all_apps"),
+        ("закрой все программы кроме себя", "close_all_apps"),
+        ("закрой все программы кроме Джарвиса", "close_all_apps"),
         ("полный экран", "fullscreen"),
     ],
 )
@@ -69,6 +74,13 @@ def test_templates(matcher: Matcher, phrase: str, command_id: str, slots: dict) 
     result = matcher.match(phrase, NO_WINDOW)
     assert ids(result) == [command_id]
     assert result.matches[0].slots == slots
+
+
+@pytest.mark.parametrize(
+    "phrase", ["открой все программы", "не закрой все программы", "закрой все программы кроме браузера"]
+)
+def test_no_fuzzy_mass_close(matcher: Matcher, phrase: str) -> None:
+    assert "close_all_apps" not in ids(matcher.match(phrase, NO_WINDOW))
 
 
 def test_most_specific_template_wins(matcher: Matcher) -> None:

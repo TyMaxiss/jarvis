@@ -68,6 +68,34 @@ class TestShellPolicy:
     @pytest.mark.parametrize(
         "command",
         [
+            "shutdown.exe /s /t 0",
+            "cmd /c shutdown -s",
+            "Start-Process shutdown -ArgumentList '/sg /t 30'",
+            "& 'C:\\Windows\\system32\\shutdown.exe' /p",
+            "Stop-Computer -Force",
+            "Invoke-CimMethod -MethodName Win32Shutdown",
+        ],
+    )
+    def test_shell_shutdown_asks_even_on_paired_phone(self, registry: ActionRegistry, command: str) -> None:
+        action = registry.get("run_shell")
+        args = action.parse_args({"command": command})
+        decision = SafetyPolicy().evaluate(action, args)
+        assert decision.verdict is Verdict.CONFIRM and decision.required_question == "Выключить компьютер?"
+
+    def test_shutdown_respects_denials(self, registry: ActionRegistry) -> None:
+        action = registry.get("shutdown")
+        policy = SafetyPolicy(["shutdown"])
+        assert policy.evaluate(action, action.parse_args({})).verdict is Verdict.FORBID
+        assert verdict(registry, "run_shell", command="Stop-Computer; format D:")[0] is Verdict.FORBID
+
+    @pytest.mark.parametrize("command", ["Get-Date", "shutdown /a", "shutdown /r /t 0"])
+    def test_other_shell_rules_preserved(self, registry: ActionRegistry, command: str) -> None:
+        action = registry.get("run_shell")
+        assert not SafetyPolicy().evaluate(action, action.parse_args({"command": command})).required_question
+
+    @pytest.mark.parametrize(
+        "command",
+        [
             "Get-ChildItem C:\\Users",
             "Get-Process | Format-Table Name, Id",  # Format-Table — не форматирование диска
             "Remove-Item C:\\temp\\a.txt",  # удаление одного файла — с подтверждением

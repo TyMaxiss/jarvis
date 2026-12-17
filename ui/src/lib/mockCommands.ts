@@ -58,6 +58,8 @@ export function createMockCommands(run: (phrase: string) => void): CommandsApi {
     ],
     'windows.yaml': [
       command('minimize_all', ['сверни все окна', 'покажи рабочий стол'], [{ action: 'hotkey', args: { keys: 'win+d' } }]),
+      command('close_all_apps', ['закрой все программы', 'закрой все приложения', 'закрой все окна'],
+        [{ action: 'close_all_apps', args: {} }], { reply: '{result}' }),
       command('shutdown', ['выключи компьютер'], [{ action: 'shutdown', args: {} }]),
     ],
   }

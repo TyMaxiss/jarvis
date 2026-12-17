@@ -45,6 +45,13 @@ export const mockActions: ActionInfo[] = [
     },
   },
   {
+    name: 'close_all_apps',
+    description: 'Закрыть окна программ, кроме Джарвиса, с запросом о сохранении',
+    risk: 'safe',
+    group: 'Окна',
+    schema: { additionalProperties: false, properties: {}, type: 'object' },
+  },
+  {
     name: 'window_action',
     description: 'Действие с активным окном: свернуть, развернуть, восстановить, закрыть; minimize_all сворачивает все окна',
     risk: 'safe',

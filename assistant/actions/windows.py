@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from assistant.actions import winapi
+from assistant.actions import closing, winapi
 from assistant.actions.input import press_hotkey
 from assistant.actions.registry import ActionError, ActionRegistry
 from assistant.nlu.names import name_score
@@ -58,6 +58,10 @@ def register(registry: ActionRegistry, match_threshold: float = 80.0) -> None:
         registry: реестр действий.
         match_threshold: минимальная оценка при поиске окна по названию.
     """
+
+    @registry.action("close_all_apps", "Закрыть окна программ, кроме Джарвиса, с запросом о сохранении")
+    def close_all_apps() -> str:
+        return closing.close_all_apps()
 
     @registry.action("get_active_window", "Узнать заголовок и программу активного окна")
     def get_active_window() -> str:

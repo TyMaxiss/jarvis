@@ -130,7 +130,10 @@ export function PhonePage() {
               <p className="text-[12.5px] leading-relaxed text-muted">
                 {phone.confirm_actions
                   ? 'Перед рискованным действием Джарвис попросит подтвердить его на телефоне.'
-                  : 'Команды с телефона и шаги нейросети выполняются сразу, включая выключение ПК, перезапись файлов и команды PowerShell.'}
+                  : 'Команды с телефона и шаги нейросети выполняются сразу, включая перезапись файлов и команды PowerShell.'}
+              </p>
+              <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
+                Выключение ПК всегда нужно подтвердить на телефоне.
               </p>
             </div>
             {!phone.enabled && !restoring && <Toggle label="Подтверждать рискованные действия" checked={phone.confirm_actions}

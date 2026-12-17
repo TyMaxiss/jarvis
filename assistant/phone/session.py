@@ -5,11 +5,13 @@ from __future__ import annotations
 import queue
 import secrets
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 
+from assistant.actions.closing import phone_dialogs
 from assistant.audio.vad import SegmenterSettings, SileroVAD, SpeechSegmenter
 from assistant.config import AppConfig
 from assistant.llm.agent import Agent
@@ -57,7 +59,8 @@ class PhoneConfirmation:
         self._timeout = timeout
         self._lock = threading.Lock()
         self._question = ""
-        self._answer = False
+        self._kind = ""
+        self._answer: bool | str | None = None
         self._done = threading.Event()
         self._cancelled = False
 
@@ -69,34 +72,63 @@ class PhoneConfirmation:
         with self._lock:
             self._cancelled = False
 
+    def confirm_optional(self, question: str) -> bool:
+        """Только обычные подтверждения разрешено отключать в настройках ПК."""
+        if self._ask:
+            return self.confirm(question)
+        with self._lock:
+            return not self._cancelled
+
     def confirm(self, question: str) -> bool:
+        return self._request("confirm", question) is True
+
+    def choose_save(self, question: str, valid: Callable[[], bool]) -> str:
+        answer = self._request("save", question, valid)
+        return answer if isinstance(answer, str) else "leave"
+
+    def _request(
+        self, kind: str, question: str, valid: Callable[[], bool] | None = None
+    ) -> bool | str | None:
         with self._lock:
-            if self._cancelled:
-                return False
-            # Сеанс создан после проверки привязки. Запрещённые шаги исполнитель
-            # отсекает до обращения сюда, и телефон не может менять режим по сети.
-            if not self._ask:
-                return True
+            if self._cancelled or self._question:
+                return None
             self._question = secrets.token_hex(12)
-            self._answer = False
+            self._kind = kind
+            self._answer = None
             self._done.clear()
-            self._send({"type": "confirm", "question": self._question, "text": question[:3000]})
-        answered = self._done.wait(self._timeout)
-        with self._lock:
-            self._send({"type": "confirmed", "question": self._question})
-            self._question = ""
-            return answered and self._answer and not self._cancelled
+            token = self._question
+        try:
+            self._send({"type": kind, "question": token, "text": question[:3000]})
+            deadline = time.monotonic() + self._timeout
+            while (left := deadline - time.monotonic()) > 0:
+                if self._done.wait(min(left, 0.25) if valid else left):
+                    with self._lock:
+                        return None if self._cancelled else self._answer
+                if valid and not valid():  # например, пользователь уже ответил на ПК
+                    break
+            return None
+        finally:
+            with self._lock:
+                self._question = self._kind = ""
+            self._send({"type": "confirmed", "question": token})
 
     def answer(self, question: str, yes: bool) -> None:
+        self._accept("confirm", question, yes is True)
+
+    def save_answer(self, question: str, choice: str) -> None:
+        if choice in ("save", "discard", "leave"):
+            self._accept("save", question, choice)
+
+    def _accept(self, kind: str, question: str, value: str | bool) -> None:
         with self._lock:
-            if self._question and question == self._question and not self._done.is_set():
-                self._answer = yes is True
+            if self._kind == kind and question == self._question and not self._done.is_set():
+                self._answer = value
                 self._done.set()
 
     def cancel(self) -> None:
         with self._lock:
             self._cancelled = True
-            self._answer = False
+            self._answer = None
             self._done.set()
 
 
@@ -127,6 +159,7 @@ class PhoneSession:
         self._confirmation = PhoneConfirmation(self._emit, ask=cfg.general.confirm_phone_actions)
         self._pipeline = desktop.for_phone(self._speech)
         self._turn = 0
+        self._save_choices = False
         self._active = False
         self._recording = False
         self._interrupted = threading.Event()
@@ -180,7 +213,7 @@ class PhoneSession:
 
     def control(self, message: dict[str, Any]) -> None:
         kind, turn = message["type"], message.get("id")
-        if kind not in ("listen", "stop", "played", "answer", "audio"):
+        if kind not in ("listen", "stop", "played", "answer", "save_answer", "audio"):
             raise ValueError("Неподдерживаемое сообщение")
         if type(turn) is not int or not 1 <= turn < 2**31:
             raise ValueError("Нужен номер сеанса")
@@ -190,6 +223,7 @@ class PhoneSession:
                 raise ValueError("Неверное начало сеанса")
             self._speech.stop()
             self._turn = turn
+            self._save_choices = message.get("save_choices") is True
             self._interrupted.clear()
             self._cancelled.clear()
             self._confirmation.reset()
@@ -212,6 +246,8 @@ class PhoneSession:
             self._speech.request(message["utterance"], message["part"])
         elif kind == "answer" and type(message.get("yes")) is bool:
             self._confirmation.answer(message.get("question", ""), message["yes"])
+        elif kind == "save_answer" and self._save_choices and isinstance(message.get("choice"), str):
+            self._confirmation.save_answer(message.get("question", ""), message["choice"])
         else:
             raise ValueError("Неподдерживаемое сообщение")
 
@@ -242,7 +278,8 @@ class PhoneSession:
             return None
         self._emit({"type": "processing"})
         try:
-            with self._routed.reply_to(self._speech):
+            choose = self._confirmation.choose_save if self._save_choices else None
+            with self._routed.reply_to(self._speech), phone_dialogs(choose, self._cancelled):
                 # В обоих режимах телефона экран разрешается только на одну явную просьбу.
                 return self._pipeline.handle_text(
                     text, "phone", confirmer, live=True, interrupted=self._cancelled

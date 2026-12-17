@@ -43,6 +43,7 @@ SW_MINIMIZE = 6
 SW_RESTORE = 9
 WM_CLOSE = 0x0010
 GW_OWNER = 4
+GW_ENABLEDPOPUP = 6
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
@@ -125,6 +126,8 @@ class _Api:
         )
         self.EnumWindows = fn(user32, "EnumWindows", boolean, self.WNDENUMPROC, wintypes.LPARAM)
         self.IsWindowVisible = fn(user32, "IsWindowVisible", boolean, hwnd)
+        self.IsWindowEnabled = fn(user32, "IsWindowEnabled", boolean, hwnd)
+        self.GetConsoleWindow = fn(kernel32, "GetConsoleWindow", hwnd)
         self.IsIconic = fn(user32, "IsIconic", boolean, hwnd)
         self.GetWindow = fn(user32, "GetWindow", hwnd, hwnd, uint)
         self.GetWindowLongW = fn(user32, "GetWindowLongW", wintypes.LONG, hwnd, ctypes.c_int)

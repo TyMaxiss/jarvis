@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from assistant.actions import closing
 from assistant.config import AppConfig
 from assistant.phone import access, server
 from assistant.phone.access import Access, Interface
@@ -26,6 +27,7 @@ from assistant.phone.server import PhoneServer, encode
 from assistant.phone.session import PhoneConfirmation, PhoneSession
 from assistant.pipeline import Pipeline
 from assistant.tts.base import RoutedSpeaker
+from tests.closing_fakes import FakeApps
 from tests.conftest import wait_until
 from tests.test_pipeline import build
 from tests.voice_fakes import FakeSTT, FakeVAD, blocks, silence, speech
@@ -122,7 +124,8 @@ class Client:
 
 @pytest.fixture
 def lan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
-    pc, speaker, actions = build(tmp_path)
+    windows = FakeApps(monkeypatch, count=2)
+    pc, speaker, actions = build(tmp_path, close_all=closing.close_all_apps)
     local = SimpleNamespace(name="loop", address="127.0.0.1", accepts=lambda peer: peer == "127.0.0.1")
     monkeypatch.setattr(server, "interfaces", lambda: [local])
     stt = FakeSTT(
@@ -132,6 +135,8 @@ def lan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNames
             5213: "Стоп",
             5214: "Выключи компьютер",
             5215: "Включи режим диалога",
+            5216: "Проверь часы",
+            5217: "Закрой все программы",
         }
     )
     cfg = AppConfig()
@@ -164,6 +169,7 @@ def lan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNames
 
     try:
         yield SimpleNamespace(
+            windows=windows,
             host=host,
             client=client,
             paired=paired,
@@ -434,7 +440,7 @@ def test_paired_phone_executes_direct_command_without_second_prompt(lan: SimpleN
     phone = lan.paired()
     phone.send("listen", mode=mode)
     phone.until("listening")
-    phone.say(5214)  # Команда с confirm: true в тестовом наборе вызывает get_time.
+    phone.say(5216)  # Другая команда с confirm: true по-прежнему зависит от настройки.
     assert phone.until("result")["ok"]
     assert lan.actions == ["time"] and not lan.desktop.said
     assert not any(item["type"] == "confirm" for item in phone.items)
@@ -442,13 +448,14 @@ def test_paired_phone_executes_direct_command_without_second_prompt(lan: SimpleN
     local = lan.pc._executor.confirmer
     assert not local.questions
     local.answer = False
-    assert not lan.pc.handle_text("выключи компьютер").ok
+    assert not lan.pc.handle_text("проверь часы").ok
     assert len(local.questions) == 1 and lan.actions == ["time"]
 
 
 @pytest.mark.parametrize("mode", ["once", "live"])
-def test_paired_phone_agent_skips_prompts_but_not_prohibitions(
-    lan: SimpleNamespace, tmp_path: Path, mode: str
+@pytest.mark.parametrize("yes", [True, False])
+def test_paired_phone_agent_requires_shutdown_approval_and_respects_prohibitions(
+    lan: SimpleNamespace, tmp_path: Path, mode: str, yes: bool
 ) -> None:
     from tests.llm_fakes import text_reply, tool_reply
     from tests.test_agent import World
@@ -464,27 +471,36 @@ def test_paired_phone_agent_skips_prompts_but_not_prohibitions(
     phone.send("listen", mode=mode)
     phone.until("listening")
     phone.say(5250)
+    prompt = phone.until("confirm")
+    assert prompt["text"] == "Выключить компьютер?" and not world.calls
+    phone.send("answer", question=prompt["question"], yes=yes)
     phone.until("result")
-    assert world.calls == ["shutdown"] and not world.confirmer.questions
+    assert world.calls == (["shutdown"] if yes else []) and not world.confirmer.questions
     assert world.request(2)[-1]["content"].startswith("Отказано политикой безопасности")
-    assert not any(item["type"] == "confirm" for item in phone.items)
+    assert sum(item["type"] == "confirm" for item in phone.items) == 1
 
 
 @pytest.mark.parametrize("how", ["yes", "no", "disconnect", "stop", "revoke"])
-def test_phone_confirmation_is_bound_to_question_and_device(lan: SimpleNamespace, how: str) -> None:
-    lan.config.general.confirm_phone_actions = True
+@pytest.mark.parametrize("mode", ["once", "live"])
+def test_phone_shutdown_always_asks_and_is_bound_to_question_and_device(
+    lan: SimpleNamespace, how: str, mode: str
+) -> None:
     phone = lan.paired()
-    phone.send("listen", mode="once", confirm_actions=False)  # Клиент не меняет выбор владельца ПК.
+    phone.send("listen", mode=mode, confirm_actions=False, save_choices=True)
     phone.until("listening")
     phone.say(5214)
-    q = phone.until("confirm")["question"]
+    prompt = phone.until("confirm")
+    assert prompt["text"] == "Выключить компьютер?"
+    q = prompt["question"]
     phone.send("answer", question="wrong", yes=True)
+    phone.send("save_answer", question=q, choice="save")
+    phone.send("answer", id=2, question=q, yes=True)
     phone.send("ping")
     phone.until("pong")
     assert not lan.actions
     if how in ("yes", "no"):
         phone.send("answer", question=q, yes=how == "yes")
-        phone.until("idle")
+        phone.until("idle" if mode == "once" else "listening")
     elif how == "disconnect":
         phone.close()
     elif how == "revoke":
@@ -493,18 +509,97 @@ def test_phone_confirmation_is_bound_to_question_and_device(lan: SimpleNamespace
         phone.send("stop")
         phone.until("idle")
     assert wait_until(lambda: not lan.pc.busy)
-    assert lan.actions == (["time"] if how == "yes" else [])
+    assert lan.actions == (["shutdown"] if how == "yes" else [])
+
+
+@pytest.mark.parametrize("value", [5214, 5216])
+def test_enabled_phone_confirmation_asks_once(lan: SimpleNamespace, value: int) -> None:
+    lan.config.general.confirm_phone_actions = True
+    phone = lan.paired()
+    phone.send("listen", mode="once", confirm_actions=False)
+    phone.until("listening")
+    phone.say(value)
+    q = phone.until("confirm")["question"]
+    phone.send("answer", question=q, yes=False)
+    phone.until("idle")
+    assert not lan.actions
+    assert sum(m["type"] == "confirm" for m in phone.items) == 1
+
+
+@pytest.mark.parametrize("mode", ["once", "live"])
+def test_phone_answers_each_save_question_separately(lan: SimpleNamespace, mode: str) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode=mode, save_choices=True)
+    phone.until("listening")
+    phone.say(5217)
+    first = phone.until("save")
+    assert "Файл 1.txt" in first["text"]
+    token = first["question"]
+    phone.send("answer", question=token, yes=False)  # отказ в выключении не равносилен потере файла
+    phone.send("save_answer", question=token, choice="discard", id=2)
+    phone.send("save_answer", question="старый", choice="discard")
+    phone.send("save_answer", question=token, choice="maybe")
+    phone.send("ping")
+    phone.until("pong")
+    assert not lan.windows.invocations
+    phone.send("save_answer", question=token, choice="save")
+    second = phone.until("save")
+    assert "Файл 2.txt" in second["text"] and token != second["question"]
+    assert lan.windows.invocations == [(1001, "Сохранить")]
+    phone.send("save_answer", question=token, choice="save")
+    phone.send("save_answer", question=second["question"], choice="discard")
+    result = phone.until("result")
+    assert result["ok"] and "Файл" not in result["text"]
+    assert lan.windows.invocations == [(1001, "Сохранить"), (1002, "Не сохранять")]
+    assert not lan.desktop.said
+
+
+@pytest.mark.parametrize("how", ["stop", "disconnect", "leave", "desktop"])
+def test_interrupted_save_leaves_document_alone(lan: SimpleNamespace, how: str) -> None:
+    del lan.windows.windows[2]
+    phone = lan.paired()
+    phone.send("listen", mode="once", save_choices=True)
+    phone.until("listening")
+    phone.say(5217)
+    token = phone.until("save")["question"]
+    if how == "disconnect":
+        phone.close()
+    elif how == "stop":
+        phone.send("stop")
+        phone.send("save_answer", question=token, choice="discard")
+        phone.until("idle")
+    elif how == "desktop":
+        lan.windows.closed.update([1, 1001])
+        assert phone.until("confirmed")["question"] == token
+        phone.send("save_answer", question=token, choice="discard")
+        phone.until("idle")
+    else:
+        phone.send("save_answer", question=token, choice="leave")
+        assert "осталось" in phone.until("result")["text"]
+    assert wait_until(lambda: not lan.pc.busy) and not lan.windows.invocations
+
+
+def test_old_android_leaves_questions_on_pc(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode="once")
+    phone.until("listening")
+    phone.say(5217)
+    assert "осталось" in phone.until("result")["text"]
+    assert lan.windows.requests == [1, 2] and not lan.windows.read
+    assert not any(item["type"] == "save" for item in phone.items)
 
 
 def test_timeout_never_confirms() -> None:
-    prompt = PhoneConfirmation(lambda data: None, timeout=0.01)
+    prompt = PhoneConfirmation(lambda data: None, timeout=0.01, ask=False)
     assert not prompt.confirm("Выполнить?")
+    assert prompt.choose_save("Сохранить?", lambda: True) == "leave"
 
 
 def test_stopped_phone_cannot_authorize_a_late_step() -> None:
     direct = PhoneConfirmation(lambda data: pytest.fail("Неожиданный вопрос"), ask=False)
     direct.cancel()
     assert not direct.confirm("Выполнить?")
+    assert not direct.confirm_optional("Выполнить?")
 
 
 def test_disconnect_while_recognizing_discards_late_command(lan: SimpleNamespace) -> None:
