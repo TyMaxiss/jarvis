@@ -2,6 +2,7 @@ import { AudioLines, ExternalLink, Mic, QrCode, RefreshCw, ShieldCheck, Smartpho
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Badge, Button, Card, CardTitle, IconButton, Select, Toggle } from '../components/ui'
 import { call } from '../lib/bridge'
+import { screenHint } from '../lib/format'
 import type { PhoneAction, PhoneStatus } from '../lib/types'
 
 function usePhone() {
@@ -202,7 +203,7 @@ export function PhonePage() {
       </div>
       <p className="flex items-start gap-2.5 text-[12.5px] leading-relaxed text-muted">
         <ShieldCheck size={16} className="mt-0.5 shrink-0" />
-        Речь распознаётся на ПК. Текст вне локальных команд получит выбранная модель, экран — только по просьбе.
+        Речь распознаётся на ПК. Локальные команды не уходят в модель. {phone && screenHint[phone.screen_mode]}{' '}
         Телефон использует голос из настроек ПК. При выборе облачного голоса текст ответа получит сервис озвучки.
       </p>
     </div>

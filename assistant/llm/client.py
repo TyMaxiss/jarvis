@@ -201,6 +201,9 @@ def public_messages(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         if message["role"] != "tool" and images:
             result.append(image_message(images))
             images = []
+        if message["role"] == "user" and message.get("_image"):
+            result.append(image_message([message["_image"]], message["content"]))
+            continue
         if message["role"] == "tool" and message.get("_image"):
             images.append(message["_image"])
         result.append({key: value for key, value in message.items() if not key.startswith("_")})
@@ -209,9 +212,9 @@ def public_messages(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-def image_message(images: Sequence[str]) -> dict[str, Any]:
+def image_message(images: Sequence[str], text: str = IMAGE_NOTE) -> dict[str, Any]:
     """Сообщение пользователя со снимками (JPEG в base64)."""
-    parts: list[dict[str, Any]] = [{"type": "text", "text": IMAGE_NOTE}]
+    parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
     parts += [
         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}} for data in images
     ]

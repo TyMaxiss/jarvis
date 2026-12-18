@@ -179,12 +179,29 @@ def test_profiles_view_order_keys_and_custom(settings: SettingsStore, environ: d
     assert custom == {**custom, "configured": False, "key_env": CUSTOM_KEY_ENV, "key_optional": True}
 
 
+def test_upgrade_defaults_and_profile_change_keep_screen_preference(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("general:\n  name: джарвис\nllm:\n  profile: openai\n", encoding="utf-8")
+    store = SettingsStore(config, tmp_path / ".env")
+    old = store.load()
+    assert old.llm.auto_screen and old.llm.screen_mode == "image" and not old.general.confirm_powershell
+    assert not needs_restart({"llm": {"auto_screen": False}, "general": {"confirm_powershell": True}})
+    store.update({"llm": {"auto_screen": False}, "general": {"confirm_powershell": True}})
+    store.update_llm("ollama", {"model": "qwen3:8b"})
+    reloaded = SettingsStore(config, tmp_path / ".env").load()
+    assert reloaded.llm.screen_mode == "request" and reloaded.general.confirm_powershell
+    assert store.update({"llm": {"auto_screen": True}}).llm.screen_mode == "text"
+    assert store.update({"llm": {"enabled": False}}).llm.screen_mode == "off"
+
+
 def test_settings_view_matches_interface(settings: SettingsStore) -> None:
     config = settings.load()
     view = settings_view(config, settings, Choices(microphones=[(1, "Микрофон (Realtek)"), (3, "USB Audio")]))
     # Ключи — как в типе Settings в ui/src/lib/types.ts.
     assert set(view) == {"general", "voice", "stt", "tts", "tts_keys", "llm", "ui", "choices"}
-    assert set(view["general"]) == {"name", "dry_run", "check_updates"}  # autostart добавляет UiController
+    assert set(view["general"]) == {"name", "dry_run", "check_updates", "confirm_powershell"}
+    assert view["general"]["confirm_powershell"] is False
+    assert view["llm"]["auto_screen"] is True
     assert set(view["voice"]) == {
         "enabled", "wake_word", "push_to_talk", "push_to_talk_key", "push_to_talk_mode", "stop_key",
         "input_device", "wake_confidence", "followup_seconds", "live_timeout", "min_silence_ms", "sounds",

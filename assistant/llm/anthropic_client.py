@@ -101,18 +101,19 @@ def to_anthropic_messages(messages: Sequence[dict[str, Any]]) -> tuple[str, list
         role = message["role"]
         if role == "system":
             system_parts.append(str(message["content"]))
-        elif role == "user":
-            result.append({"role": "user", "content": message["content"]})
         elif role == "assistant":
             content = _assistant_content(message, keep_thinking=index > current)
             if content:
                 result.append({"role": "assistant", "content": content})
-        elif role == "tool":
+        elif role in ("user", "tool"):
             text = str(message.get("content") or "")
             content: str | list[dict[str, Any]] = text
-            if message.get("_image"):  # снимок экрана — прямо в результате инструмента
+            if message.get("_image"):
                 source = {"type": "base64", "media_type": "image/jpeg", "data": message["_image"]}
                 content = [{"type": "text", "text": text}, {"type": "image", "source": source}]
+            if role == "user":
+                result.append({"role": "user", "content": content})
+                continue
             block: dict[str, Any] = {
                 "type": "tool_result",
                 "tool_use_id": message["tool_call_id"],

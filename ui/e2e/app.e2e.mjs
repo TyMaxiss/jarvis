@@ -91,6 +91,14 @@ try {
   results.keyPlaceholder = await main.getByLabel('Ключ API').getAttribute('placeholder')
   await main.screenshot({ path: `${shots}/e2e-settings.png` })
 
+  const autoScreen = main.getByRole('switch', { name: 'Автоматически показывать экран' })
+  const askShell = main.getByRole('switch', { name: 'Подтверждать команды PowerShell' })
+  results.screenDefaults = await autoScreen.isChecked() && !(await askShell.isChecked())
+  await autoScreen.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await main.screenshot({ path: `${shots}/e2e-security.png` })
+  await autoScreen.click()
+  await askShell.click()
+
   // Сохранение после прокрутки, в том числе в самом маленьком окне Windows.
   const settings = main.getByRole('region', { name: 'Параметры Джарвиса' })
   await main.getByRole('radio', { name: 'OpenAI', exact: true }).click()

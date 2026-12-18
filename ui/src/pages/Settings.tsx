@@ -33,7 +33,7 @@ import type {
 import { LlmSection, type PendingSave } from './LlmSection'
 import { UpdatesCard } from './Updates'
 
-type Section = 'general' | 'voice' | 'stt' | 'tts' | 'ui'
+type Section = 'general' | 'voice' | 'stt' | 'tts' | 'ui' | 'llm'
 
 /** Настройки с сохранением каждого изменения; ползунки сохраняются с задержкой. */
 function useSettings() {
@@ -488,6 +488,20 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
 
       <Card>
         <CardTitle icon={<ShieldCheck size={16} />} title="Безопасность и файлы" />
+        <Field
+          label="Автоматически показывать экран"
+          hint="С каждой репликой модель получает снимок активного монитора или описание окна. Это касается и Live, и телефона. Облачный сервис может увидеть личные данные и взять плату за изображение. Если выключить, экран доступен только по просьбе."
+        >
+          <Toggle label="Автоматически показывать экран" checked={settings.llm.auto_screen}
+            onChange={(auto_screen) => update('llm', { auto_screen })} />
+        </Field>
+        <Field
+          label="Подтверждать команды PowerShell"
+          hint="Без подтверждения команды с ПК и шаги модели выполняются сразу и могут менять файлы. Выключение ПК нужно подтвердить всегда. Запросы с телефона настраиваются на вкладке «Телефон»."
+        >
+          <Toggle label="Подтверждать команды PowerShell" checked={general.confirm_powershell}
+            onChange={(confirm_powershell) => update('general', { confirm_powershell })} />
+        </Field>
         <Field label="Пробный режим (dry-run)" hint="Действия только записываются в журнал, но не выполняются">
           <Toggle label="Пробный режим" checked={general.dry_run} onChange={(dry_run) => update('general', { dry_run })} />
         </Field>

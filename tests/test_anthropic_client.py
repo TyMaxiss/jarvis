@@ -61,6 +61,20 @@ def make(responses: list[Any], **profile: Any) -> tuple[AnthropicClient, FakeAnt
     return AnthropicClient(settings, factory=factory_for(fake)), fake
 
 
+def test_live_image_is_in_first_user_message_of_claude() -> None:
+    client, fake = make([reply(text("Здесь."))])
+    client.complete([{"role": "user", "content": "Куда нажать?", "_image": "aW1n"}])
+    assert fake.requests[0]["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Куда нажать?"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "aW1n"}},
+            ],
+        }
+    ]
+
+
 def test_request_follows_claude_rules() -> None:
     client, fake = make([reply(text("Готово."))])
     client.complete(

@@ -166,6 +166,8 @@ public class PhoneTest implements Link.Listener {
             app.onActivity(a -> a.pair(qr));
             waitFor(app, a -> a.findViewById(R.id.orb).isShown(), "pair");
             app.onActivity(a -> {
+                assertTrue(((TextView) a.findViewById(R.id.privacy)).getText().toString()
+                        .contains(a.getString(R.string.screen_image)));
                 View sound = a.findViewById(R.id.sound);
                 if (a.getString(R.string.speech).contentEquals(sound.getContentDescription())) sound.performClick();
                 a.findViewById(R.id.orb).performClick();
@@ -173,6 +175,8 @@ public class PhoneTest implements Link.Listener {
             waitFor(app, a -> ((TextView) a.findViewById(R.id.reply)).getText().toString().contains("12:00"),
                     "microphone and reply");
             waitFor(app, a -> a.findViewById(R.id.live).isEnabled(), "playback");
+            waitFor(app, a -> ((TextView) a.findViewById(R.id.privacy)).getText().toString()
+                    .contains(a.getString(R.string.screen_request)), "screen setting from PC");
             app.onActivity(a -> {
                 assertFalse(a.findViewById(R.id.voice_note).isShown());
                 assertTrue(((TextView) a.findViewById(R.id.author)).getText().toString().contains("OpenAI · Marin"));

@@ -148,6 +148,23 @@ def test_confirmation_declined(tmp_path: Path) -> None:
     assert speaker.said == ["Отменено"]
 
 
+@pytest.mark.parametrize("live", [True, False])
+def test_only_phrases_routed_to_model_get_screen(tmp_path: Path, live: bool) -> None:
+    from tests.llm_fakes import text_reply
+    from tests.test_agent import Frames, World
+
+    frames = Frames()
+    world = World(tmp_path, [text_reply("Да.")], snapshot=frames)
+    pipeline, _, actions = build(tmp_path)
+    pipeline.set_agent(world.agent)
+    pipeline.handle_text("Джарвис", live=live)
+    pipeline.handle_text("Джарвис, громкость на сорок", live=live)
+    assert not frames.modes and actions == ["volume:40"]
+    pipeline.handle_text("Расскажи сказку", live=live)
+    assert frames.modes == [False]
+    assert "Заголовок" not in world.journal_path.read_text(encoding="utf-8")
+
+
 def test_unknown_phrase_goes_to_llm_route(tmp_path: Path) -> None:
     pipeline, speaker, calls = build(tmp_path)
     result = pipeline.handle_text("расскажи сказку")

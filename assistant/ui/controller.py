@@ -316,6 +316,7 @@ class UiController:
             problem = "Старая модель недоступна. Для подписки выберите OpenCode Go"
         return {
             "enabled": llm.enabled and self.pipeline.agent is not None,
+            "screen_mode": "off" if self.executor.dry_run else llm.screen_mode,
             "profile": llm.profile,
             "title": profile.title or llm.profile,
             "model": profile.model,
@@ -488,6 +489,7 @@ class UiController:
         def status() -> dict[str, Any]:
             result = phone.status()
             result["confirm_actions"] = self.config.general.confirm_phone_actions
+            result["screen_mode"] = "off" if self.executor.dry_run else self.config.llm.screen_mode
             result["saved_address"] = self.config.general.phone_address
             if self._phone_problem and not result["enabled"]:
                 result["error"] = self._phone_problem
@@ -733,7 +735,7 @@ class UiController:
 
     def actions(self) -> list[dict[str, Any]]:
         """Действия для шагов команды: описание, группа и JSON-схема параметров."""
-        return action_catalog(self.executor.registry)
+        return action_catalog(self.executor.registry, self.executor.policy)
 
     def command_get(self, file: str, command_id: str) -> dict[str, Any]:
         """Команда для формы редактора."""
@@ -922,12 +924,19 @@ class UiController:
         """Применяет то, что меняется без перезапуска."""
         previous, self.config = self.config, config
         self.executor.dry_run = self._force_dry_run or config.general.dry_run
+        self.executor.policy.confirm_powershell = config.general.confirm_powershell
         if self.speech is not None:
             self.speech.volume = config.tts.volume
         if self.voice is not None and config.voice.live_timeout != previous.voice.live_timeout:
             self.voice.loop.set_live_timeout(config.voice.live_timeout)
+        if previous.llm.auto_screen and not config.llm.auto_screen and self.pipeline.busy:
+            # Прекратить и следующие шаги агента с уже приложенным снимком.
+            self.pipeline.cancel()
         if self.phone is not None and config.llm != previous.llm:
-            self.phone.interrupt()
+            if config.llm.only_screen_changed(previous.llm):
+                self.phone.refresh_screen()
+            else:
+                self.phone.interrupt()
         self._apply_llm(config.llm)
         if previous.ui.quick_chat_key != config.ui.quick_chat_key and self.on_chat_key is not None:
             self.on_chat_key(config.ui.quick_chat_key)

@@ -100,6 +100,20 @@ def test_new_models_stream_via_responses(model: str) -> None:
     assert not {"messages", "reasoning_effort", "reasoning", "temperature"} & request.keys()
 
 
+def test_live_image_is_in_first_user_message_of_responses() -> None:
+    server = Server(text_events("Здесь."))
+    server.client(chatgpt()).complete([{"role": "user", "content": "Куда нажать?", "_image": "aW1n"}])
+    assert server.requests[0]["input"] == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Куда нажать?"},
+                {"type": "input_image", "image_url": "data:image/jpeg;base64,aW1n"},
+            ],
+        }
+    ]
+
+
 def test_responses_round_trip_with_tools_image_and_history(tmp_path: Path) -> None:
     reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "encrypted"}
     call = {
@@ -161,7 +175,7 @@ def test_responses_round_trip_with_tools_image_and_history(tmp_path: Path) -> No
             ],
         },
     ]
-    assert third["input"][-3]["output"] == "Снимок"  # в истории нет снимка
+    assert third["input"][-3]["output"] == "Данные экрана относились к этой реплике."
     assert third["input"][-2]["phase"] == "final_answer"
     assert third["input"][-1]["content"].endswith("он красный?")
 

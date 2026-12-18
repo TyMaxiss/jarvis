@@ -19,7 +19,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { Badge, Button, Card, CardTitle, IconButton, Keys, ProgressBar, Slider, cx } from '../components/ui'
 import { call } from '../lib/bridge'
-import { countdown, durationText, formatMs, isListening, momentText, plural, voiceLabel } from '../lib/format'
+import { countdown, durationText, formatMs, isListening, momentText, plural, screenHint, voiceLabel } from '../lib/format'
 import type { AlarmItem, AppState, RecentItem } from '../lib/types'
 import { UpdateBanner } from './Updates'
 
@@ -122,8 +122,9 @@ function Hero({ state }: { state: AppState }) {
             </div>
             <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
               {voice.live
-                ? 'Спросите «Что сейчас на экране?», чтобы показать экран. Если слышно эхо, наденьте наушники.'
-                : `Можно перебивать и не повторять «${state.name}». Экран доступен только по запросу.`}
+                ? 'Если слышно эхо, наденьте наушники.'
+                : `Можно перебивать и не повторять «${state.name}».`}{' '}
+              {screenHint[state.llm.screen_mode]}
             </p>
           </div>
           <Button

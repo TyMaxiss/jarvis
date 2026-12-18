@@ -641,6 +641,126 @@ def test_protocol_rejects_bad_frames_and_direct_commands(lan: SimpleNamespace, p
     assert not lan.actions
 
 
+def test_live_screen_can_be_toggled_without_losing_the_phone_conversation(
+    lan: SimpleNamespace, tmp_path: Path
+) -> None:
+    from tests.llm_fakes import text_reply
+    from tests.test_agent import Frames, World
+
+    frames = Frames()
+    world = World(
+        tmp_path,
+        [text_reply("Да."), text_reply("Хорошо."), text_reply("Ок.")],
+        snapshot=frames,
+        profiles={"ollama": {"vision": True}},
+    )
+    lan.model.agent = world.agent
+    lan.stt.script.update({5250: "Куда нажать?", 5251: "Зачем?", 5252: "А теперь?"})
+    phone = lan.paired()
+    phone.send("listen", mode="live")
+    phone.until("listening")
+    for number, automatic in enumerate([True, False, True]):
+        lan.config.llm.auto_screen = automatic
+        lan.host.refresh_screen()
+        phone.send("ping")
+        assert phone.until("pong")["screen_mode"] == ("image" if automatic else "request")
+        phone.say(5250 + number)
+        phone.until("result")
+        assert phone.until("listening")["live"]
+        messages = str(world.request(number))
+        assert "Куда нажать?" in messages
+        assert messages.count("image/jpeg") == int(automatic)
+        if number:
+            assert "Заголовок-1" not in messages
+    assert frames.modes == [True, True] and "Заголовок-2" in messages
+    assert not any(m["type"] == "idle" for m in phone.items)
+
+
+def test_paired_phone_sees_only_current_screen_mode(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    assert phone.items[-1]["screen_mode"] == "image"
+    lan.config.llm.active.vision = False
+    phone.send("ping")
+    assert phone.until("pong") == {"type": "pong", "screen_mode": "text"}
+    lan.config.llm.auto_screen = False
+    phone.send("ping")
+    assert phone.until("pong")["screen_mode"] == "request"
+    lan.config.llm.enabled = False
+    phone.send("ping")
+    assert phone.until("pong")["screen_mode"] == "off"
+
+
+@pytest.mark.parametrize("mode", ["once", "live"])
+def test_phone_sends_a_fresh_screen_per_model_phrase(lan: SimpleNamespace, tmp_path: Path, mode: str) -> None:
+    from tests.llm_fakes import text_reply
+    from tests.test_agent import Frames, World
+
+    frames = Frames()
+    world = World(
+        tmp_path,
+        [text_reply("Да."), text_reply("Нет.")],
+        profiles={"ollama": {"vision": True}},
+        snapshot=frames,
+    )
+    lan.model.agent = world.agent
+    lan.stt.script.update({5250: "Куда нажать?", 5251: "А теперь?"})
+    phone = lan.paired()
+    phone.send("listen", mode=mode)
+    assert phone.until("listening")["screen_mode"] == "image" and not frames.modes
+    phone.say(5250)
+    phone.until("result")
+    assert frames.modes == [True]
+    assert "Заголовок-1" in str(world.request(0)) and "image/jpeg" in str(world.request(0))
+    if mode == "live":
+        phone.until("listening")
+        phone.say(5211)
+        phone.until("result")
+        assert frames.modes == [True] and lan.actions == ["volume:40"]
+        phone.until("listening")
+        phone.say(5251)
+        phone.until("result")
+        assert frames.modes == [True, True]
+        assert "Заголовок-2" in str(world.request(1)) and "Заголовок-1" not in str(world.request(1))
+        assert str(world.request(1)).count("image/jpeg") == 1
+    assert "Заголовок" not in str(phone.items) and "image/jpeg" not in str(phone.items)
+
+
+@pytest.mark.parametrize("ask", [False, True])
+def test_paired_phone_uses_its_own_powershell_switch(lan: SimpleNamespace, tmp_path: Path, ask: bool) -> None:
+    from tests.llm_fakes import text_reply, tool_reply
+    from tests.test_agent import World, fake_shell
+
+    lan.config.general.confirm_phone_actions = ask
+    world = World(
+        tmp_path,
+        [
+            tool_reply(("run_shell", {"command": "Get-Date"})),
+            tool_reply(("run_shell", {"command": "Stop-Computer"})),
+            tool_reply(("run_shell", {"command": "format D:"})),
+            text_reply("Ок."),
+        ],
+    )
+    world.executor.policy.confirm_powershell = not ask
+    fake_shell(world)
+    lan.model.agent = world.agent
+    lan.stt.script[5250] = "Скажи дату"
+    phone = lan.paired()
+    phone.send("listen", mode="live")
+    phone.until("listening")
+    phone.say(5250)
+    if ask:
+        question = phone.until("confirm")
+        assert "Get-Date" in question["text"] and not world.calls
+        phone.send("answer", question=question["question"], yes=False)
+    prompt = phone.until("confirm")
+    assert prompt["text"].startswith("Выключить компьютер?")
+    phone.send("answer", question=prompt["question"], yes=False)
+    phone.until("result")
+    assert len(world.calls) == int(not ask) and not world.confirmer.questions
+    assert sum(m["type"] == "confirm" for m in phone.items) == 1 + int(ask)
+    assert world.request(3)[-1]["content"].startswith("Отказано политикой безопасности")
+
+
 @pytest.mark.parametrize("mode", ["once", "live"])
 @pytest.mark.parametrize("ask", [False, True])
 def test_phone_model_gets_only_requested_screen(
@@ -649,6 +769,7 @@ def test_phone_model_gets_only_requested_screen(
     from tests.test_agent import screen_world
 
     world, shots = screen_world(tmp_path, vision=True)
+    lan.config.llm.auto_screen = False
     lan.model.agent = world.agent
     phrase = "Что сейчас на экране?" if ask else "Расскажи о море"
     lan.stt.script[5250] = phrase

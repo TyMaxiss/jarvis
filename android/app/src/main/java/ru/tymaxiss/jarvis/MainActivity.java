@@ -329,11 +329,30 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         });
     }
 
+    private void screenInfo(JSONObject msg) {
+        int note;
+        switch (msg.optString("screen_mode")) {
+            case "image": note = R.string.screen_image; break;
+            case "text": note = R.string.screen_text; break;
+            case "request": note = R.string.screen_request; break;
+            case "off": note = R.string.screen_off; break;
+            default: note = R.string.screen_unknown;
+        }
+        TextView privacy = findViewById(R.id.privacy);
+        String content = getString(R.string.privacy, getString(note));
+        if (!content.contentEquals(privacy.getText())) privacy.setText(content);
+    }
+
     @Override public void message(Link source, JSONObject msg) {
         if (source != link) return;
         String type = msg.optString("type");
         if (type.equals("ready")) {
+            screenInfo(msg);
             connected(source, msg);
+            return;
+        }
+        if (type.equals("pong")) {
+            if (ready) screenInfo(msg);
             return;
         }
         if (!ready || turn == 0 || msg.optInt("id") != turn || (stopping && !type.equals("idle"))) return;
@@ -341,6 +360,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         switch (type) {
             case "listening":
                 if (!active || !foreground) return;
+                if (msg.has("screen_mode")) screenInfo(msg);
                 if (!live && msg.optBoolean("live")) {
                     live = true;
                     chooseMode();

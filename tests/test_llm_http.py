@@ -95,7 +95,14 @@ def provider() -> Iterator[Provider]:
     server.server.shutdown()
 
 
-def test_agent_over_http(provider: Provider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("live", [False, True])
+def test_agent_over_http(
+    provider: Provider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live: bool
+) -> None:
+    from assistant.actions.screen import Screen, register
+    from assistant.main import make_agent
+    from tests.test_screen import FakeDesktop
+
     monkeypatch.setenv("TEST_LLM_KEY", "test-secret-key-123")
     opened: list[str] = []
     registry = ActionRegistry()
@@ -122,14 +129,31 @@ def test_agent_over_http(provider: Provider, tmp_path: Path, monkeypatch: pytest
         }
     )
     speaker = RecordingSpeaker()
-    result = Agent(settings, executor, speaker).run("запусти телегу")
+    if live:
+        settings.active.vision = True
+        screen = Screen(FakeDesktop())
+        register(registry, screen)
+        agent = make_agent(settings, executor, speaker, "джарвис", screen)
+    else:
+        agent = Agent(settings, executor, speaker)
+    result = agent.run("запусти телегу", live=live)
 
     assert result.ok and opened == ["Телеграм"]
     assert speaker.said == ["Открыл Телеграм."]
     first, second = provider.requests
     assert first["model"] == "test-model" and first["stream"] is True
     assert first["thinking"] == {"type": "disabled"}  # extra_body попал в тело запроса
-    assert [tool["function"]["name"] for tool in first["tools"]] == ["open_app"]
+    names = [tool["function"]["name"] for tool in first["tools"]]
+    if live:
+        assert "describe_screen" not in names and "click_screen" in names
+        message = first["messages"][1]
+        assert message["role"] == "user" and message == second["messages"][1]
+        text, image = message["content"]
+        assert text["text"].endswith("запусти телегу") and "1280×720" in text["text"]
+        assert image["image_url"]["url"].startswith("data:image/jpeg;base64,/9j/")
+        assert screen.take_image() is None
+    else:
+        assert names == ["open_app"]
     assert provider.headers[0]["authorization"] == "Bearer test-secret-key-123"
     assert second["messages"][-1] == {
         "role": "tool",

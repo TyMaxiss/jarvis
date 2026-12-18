@@ -109,6 +109,32 @@ def world(
     )  # fmt: skip
 
 
+def test_screen_and_powershell_apply_and_persist_independently(world: SimpleNamespace) -> None:
+    controller = world.controller
+
+    def risk() -> str:
+        return next(action["risk"] for action in controller.actions() if action["name"] == "run_shell")
+
+    assert risk() == "safe"
+    result = controller.save_settings(
+        {"llm": {"auto_screen": False}, "general": {"confirm_powershell": True}}
+    )
+    assert result["ok"] and not result["restart"]
+    assert risk() == "confirm" and world.executor.policy.confirm_powershell
+    assert controller.state()["llm"]["screen_mode"] == "request"
+    assert world.pipeline.agent.settings.auto_screen is False
+    saved = world.settings.load()
+    assert saved.general.confirm_powershell and not saved.llm.auto_screen
+    assert not saved.general.confirm_phone_actions
+    assert controller.save_settings({"llm": {"auto_screen": True}})["ok"]
+    assert controller.state()["llm"]["screen_mode"] == "image" and risk() == "confirm"
+    assert world.pipeline.agent.settings.auto_screen
+    assert controller.save_settings({"general": {"confirm_powershell": False}})["ok"]
+    assert risk() == "safe" and not world.settings.load().general.confirm_powershell
+    controller.save_settings({"general": {"dry_run": True}})
+    assert controller.state()["llm"]["screen_mode"] == "off"
+
+
 def test_state_matches_interface(world: SimpleNamespace) -> None:
     state = world.controller.state()
     # Ключи — как в типе AppState в ui/src/lib/types.ts.
@@ -153,7 +179,7 @@ def test_state_matches_interface(world: SimpleNamespace) -> None:
         "step",
         "progress",
     }
-    assert set(state["llm"]) == {"enabled", "profile", "title", "model", "ready", "problem"}
+    assert set(state["llm"]) == {"enabled", "profile", "title", "model", "ready", "problem", "screen_mode"}
     assert state["name"] == "Джарвис" and state["voice"]["state"] == "off"
     assert state["llm"]["title"] == "DeepSeek" and not state["llm"]["ready"]  # ключа нет
     assert state["volume"] == {"percent": 40, "muted": False}

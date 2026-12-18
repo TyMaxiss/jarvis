@@ -79,8 +79,11 @@ class TestShellPolicy:
     def test_shell_shutdown_asks_even_on_paired_phone(self, registry: ActionRegistry, command: str) -> None:
         action = registry.get("run_shell")
         args = action.parse_args({"command": command})
-        decision = SafetyPolicy().evaluate(action, args)
-        assert decision.verdict is Verdict.CONFIRM and decision.required_question == "Выключить компьютер?"
+        for ask in (True, False):
+            decision = SafetyPolicy(confirm_powershell=ask).evaluate(action, args)
+            assert (
+                decision.verdict is Verdict.CONFIRM and decision.required_question == "Выключить компьютер?"
+            )
 
     def test_shutdown_respects_denials(self, registry: ActionRegistry) -> None:
         action = registry.get("shutdown")
@@ -98,13 +101,16 @@ class TestShellPolicy:
         [
             "Get-ChildItem C:\\Users",
             "Get-Process | Format-Table Name, Id",  # Format-Table — не форматирование диска
-            "Remove-Item C:\\temp\\a.txt",  # удаление одного файла — с подтверждением
+            "Remove-Item C:\\temp\\a.txt",  # удаление одного файла зависит от настройки
             "del report.txt",
             "ipconfig /all",
         ],
     )
-    def test_ordinary_commands_need_confirmation(self, registry: ActionRegistry, command: str) -> None:
-        assert verdict(registry, "run_shell", command=command)[0] is Verdict.CONFIRM
+    def test_ordinary_commands_use_powershell_setting(self, registry: ActionRegistry, command: str) -> None:
+        action = registry.get("run_shell")
+        args = action.parse_args({"command": command})
+        assert verdict(registry, "run_shell", command=command)[0] is Verdict.ALLOW
+        assert SafetyPolicy(confirm_powershell=True).evaluate(action, args).verdict is Verdict.CONFIRM
 
     @pytest.mark.parametrize(
         "command",
@@ -131,11 +137,14 @@ class TestShellPolicy:
     def test_dangerous_commands_are_forbidden(self, registry: ActionRegistry, command: str) -> None:
         result, reason = verdict(registry, "run_shell", command=command)
         assert result is Verdict.FORBID and reason.startswith("опасная команда")
+        action = registry.get("run_shell")
+        policy = SafetyPolicy(confirm_powershell=True)
+        assert policy.evaluate(action, action.parse_args({"command": command})).verdict is Verdict.FORBID
 
     def test_denylist_checks_each_pipeline_part(self, registry: ActionRegistry) -> None:
         # «-Recurse» относится к Get-ChildItem, а удаляется один файл.
         command = "Remove-Item a.txt; Get-ChildItem -Recurse"
-        assert verdict(registry, "run_shell", command=command)[0] is Verdict.CONFIRM
+        assert verdict(registry, "run_shell", command=command)[0] is Verdict.ALLOW
 
 
 class TestShellAction:

@@ -160,15 +160,28 @@ def worth_listing(element: Element) -> bool:
     return not element.rect.empty and (bool(element.name) or element.kind in INTERACTIVE)
 
 
+def _window_caption(window: winapi.WindowInfo) -> str:
+    if window.hwnd:
+        return f"Окно «{clean_name(window.title)}» ({window.process or 'программа неизвестна'})."
+    return "Активного окна нет: виден рабочий стол."
+
+
+def _jpeg(monitor: Rect, image: Image.Image) -> tuple[Shot, bytes]:
+    width, height = fit_width(image.width, image.height)
+    if (width, height) != image.size:
+        from PIL import Image
+
+        image = image.resize((width, height), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    image.convert("RGB").save(buffer, "JPEG", quality=SHOT_QUALITY, optimize=True)
+    return Shot(monitor, width, height), buffer.getvalue()
+
+
 def screen_report(
     window: winapi.WindowInfo, shot: Shot, elements: list[Element], limit: int = MAX_ELEMENTS
 ) -> str:
     """Текст для модели: окно, масштаб снимка и элементы с координатами на снимке."""
-    lines = []
-    if window.hwnd:
-        lines.append(f"Окно «{clean_name(window.title)}» ({window.process or 'программа неизвестна'}).")
-    else:
-        lines.append("Активного окна нет: виден рабочий стол.")
+    lines = [_window_caption(window)]
     lines.append(
         f"Координаты ниже — в пикселях снимка экрана {shot.width}×{shot.height} "
         f"(сам экран {shot.monitor.width}×{shot.monitor.height}): центр элемента и размер. "
@@ -283,6 +296,10 @@ class Desktop(Protocol):
 
     def look(self, hwnd: int) -> tuple[Rect, Image.Image, list[Element]]: ...
 
+    def screenshot(self, hwnd: int) -> tuple[Rect, Image.Image]: ...
+
+    def visible_elements(self, hwnd: int) -> list[Element]: ...
+
     def press(self, hwnd: int, choose: Callable[[list[Element]], Element]) -> tuple[Element, str]: ...
 
     def click(self, x: int, y: int, button: str, double: bool) -> None: ...
@@ -301,22 +318,42 @@ class Screen:
         self._shot: Shot | None = None
         self._image: bytes | None = None
 
+    def _clear(self) -> None:
+        with self._lock:
+            self._shot = self._image = None
+
+    def snapshot(self, vision: bool) -> tuple[str, bytes | None]:
+        """Экран одной реплики. Не сохраняем его в журнале или в буфере describe_screen."""
+        self._clear()
+        window = self._desktop.target_window()
+        caption = _window_caption(window)
+        if vision:
+            # Не ждём обхода дерева UI Automation на каждом шаге голосового диалога.
+            shot, jpeg = _jpeg(*self._desktop.screenshot(window.hwnd))
+            with self._lock:
+                self._shot = shot
+            return f"{caption} Снимок активного монитора {shot.width}×{shot.height}.", jpeg
+        # У текстовой модели нет нужды ни в пикселях, ни в координатах снимка.
+        elements = self._desktop.visible_elements(window.hwnd) if window.hwnd else []
+        lines = [caption]
+        for element in elements:
+            if worth_listing(element):
+                state = "" if element.enabled else " (недоступен)"
+                lines.append(f"- {element.kind} «{clean_name(element.name)}»{state}")
+                if len(lines) > MAX_ELEMENTS:
+                    break
+        return "\n".join(lines), None
+
     def describe(self) -> str:
         """Окно, элементы и снимок (снимок забирает агент через take_image)."""
+        self._clear()
         window = self._desktop.target_window()
         monitor, image, elements = self._desktop.look(window.hwnd)
-        width, height = fit_width(image.width, image.height)
-        if (width, height) != image.size:
-            from PIL import Image
-
-            image = image.resize((width, height), Image.Resampling.LANCZOS)
-        buffer = io.BytesIO()
-        image.convert("RGB").save(buffer, "JPEG", quality=SHOT_QUALITY, optimize=True)
-        shot = Shot(monitor, width, height)
+        shot, jpeg = _jpeg(monitor, image)
         with self._lock:
-            self._shot, self._image = shot, buffer.getvalue()
-        log.info("Экран: %s, элементов %d, снимок %d×%d (%d КБ)", window.title or "рабочий стол",
-                 len(elements), width, height, buffer.tell() // 1024)  # fmt: skip
+            self._shot, self._image = shot, jpeg
+        log.info("Экран: элементов %d, снимок %d×%d (%d КБ)",
+                 len(elements), shot.width, shot.height, len(jpeg) // 1024)  # fmt: skip
         return screen_report(window, shot, elements)
 
     def take_image(self) -> bytes | None:
@@ -454,19 +491,30 @@ class WindowsDesktop:
             return window
         return next((w for w in winapi.list_windows() if w.pid not in own), winapi.EMPTY_WINDOW)
 
+    @staticmethod
+    def _grab(hwnd: int) -> tuple[Rect, Image.Image]:
+        from PIL import ImageGrab
+
+        monitor = _monitor_of(hwnd)
+        try:
+            image = ImageGrab.grab(
+                bbox=(monitor.left, monitor.top, monitor.right, monitor.bottom), all_screens=True
+            )
+        except OSError as exc:  # например, экран заблокирован
+            raise ActionError(f"Не удалось сделать снимок экрана: {exc}") from None
+        return monitor, image
+
+    def screenshot(self, hwnd: int) -> tuple[Rect, Image.Image]:
+        return self._call(lambda _: self._grab(hwnd), "Не удалось снять экран вовремя", with_uia=False)
+
+    def visible_elements(self, hwnd: int) -> list[Element]:
+        return self._call(lambda uia: [e for e, _ in uia.elements(hwnd)], "Не удалось прочитать окно вовремя")
+
     def look(self, hwnd: int) -> tuple[Rect, Image.Image, list[Element]]:
         """Монитор окна, его снимок и видимые элементы окна."""
 
         def work(uia: _Uia) -> tuple[Rect, Image.Image, list[Element]]:
-            from PIL import ImageGrab
-
-            monitor = _monitor_of(hwnd)
-            try:
-                image = ImageGrab.grab(
-                    bbox=(monitor.left, monitor.top, monitor.right, monitor.bottom), all_screens=True
-                )
-            except OSError as exc:  # например, экран заблокирован
-                raise ActionError(f"Не удалось сделать снимок экрана: {exc}") from None
+            monitor, image = self._grab(hwnd)
             elements = [element for element, _ in uia.elements(hwnd)] if hwnd else []
             return monitor, image, elements
 

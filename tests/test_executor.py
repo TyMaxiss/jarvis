@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Annotated
 
 import pytest
 from pydantic import Field
 
+from assistant.actions import shell
 from assistant.actions.executor import ActionExecutor, StepStatus
 from assistant.actions.registry import ActionError, ActionRegistry, Risk
 from assistant.journal import ActionJournal
@@ -120,6 +122,35 @@ def test_shutdown_in_renamed_macro_cannot_use_auto_approval(
     assert result.status is StepStatus.CANCELLED
     assert phone.questions == ["Выключить компьютер? Проверить время?"] and not calls.log
     assert [entry["status"] for entry in journal_entries(journal)] == ["cancelled", "cancelled"]
+
+
+def test_shell_setting_does_not_override_other_guards(reg: ActionRegistry, tmp_path: Path) -> None:
+    ran = []
+
+    def runner(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        ran.append(args[-1])
+        return subprocess.CompletedProcess(args, 0, stdout="ok")
+
+    shell.register(reg, runner=runner)
+    executor, confirmer, _ = make_executor(reg, tmp_path, answer=False)
+    read = ("run_shell", {"command": "Get-Date"})
+    planned = executor.plan([read])
+    assert executor.run(planned, source="local").ok
+    assert not confirmer.questions and len(ran) == 1
+    assert executor.run(planned, source="local", require_confirm=True).status is StepStatus.CANCELLED
+    mixed = executor.plan([read, ("close_app", {"name": "a", "force": True})])
+    assert executor.run(mixed, source="local").status is StepStatus.CANCELLED
+    executor.policy.confirm_powershell = True
+    assert executor.run(planned, source="llm").status is StepStatus.CANCELLED
+    assert len(confirmer.questions) == 3
+    for ask in (True, False):
+        executor.policy.confirm_powershell = ask
+        shutdown = executor.plan([("run_shell", {"command": "shutdown /s"})])
+        assert executor.run(shutdown, source="llm").status is StepStatus.CANCELLED
+        assert confirmer.questions[-1].startswith("Выключить компьютер?")
+        forbidden = executor.plan([read, ("run_shell", {"command": "format D:"})])
+        assert executor.run(forbidden, source="llm").status is StepStatus.FORBIDDEN
+    assert len(confirmer.questions) == 5 and len(ran) == 1
 
 
 def test_command_level_confirm(reg: ActionRegistry, calls: Calls, tmp_path: Path) -> None:

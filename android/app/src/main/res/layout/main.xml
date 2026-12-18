@@ -82,8 +82,8 @@
                 </LinearLayout>
                 <TextView android:id="@+id/voice_note" style="@style/Text.Note" android:layout_marginTop="18dp"
                     android:textSize="13sp" android:text="@string/offline_voice" android:visibility="gone" />
-                <TextView style="@style/Text.Note" android:layout_marginTop="24dp" android:textSize="13sp"
-                    android:drawableStart="@drawable/ic_lock" android:drawablePadding="8dp" android:text="@string/privacy" />
+                <TextView android:id="@+id/privacy" style="@style/Text.Note" android:layout_marginTop="24dp" android:textSize="13sp"
+                    android:drawableStart="@drawable/ic_lock" android:drawablePadding="8dp" android:text="@string/screen_unknown" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>

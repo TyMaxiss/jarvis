@@ -183,9 +183,17 @@ def test_key_events_have_scan_codes_and_extended_flag() -> None:
     assert arrow.ki.dwFlags & winapi.KEYEVENTF_EXTENDEDKEY and arrow.ki.dwFlags & winapi.KEYEVENTF_KEYUP
 
 
-def test_powershell_output_keeps_cyrillic(registry: ActionRegistry) -> None:
-    action = registry.get("run_shell")
-    assert action.run(action.parse_args({"command": "Write-Output 'Привет, мир'"})) == "Привет, мир"
+def test_powershell_output_keeps_cyrillic(registry: ActionRegistry, tmp_path: Path) -> None:
+    from assistant.actions.executor import StepStatus
+    from tests.test_executor import make_executor
+
+    executor, confirmer, _ = make_executor(registry, tmp_path, answer=False)
+    steps = executor.plan([("run_shell", {"command": "Write-Output 'Привет, мир'"})])
+    result = executor.run(steps, source="llm")
+    assert result.ok and result.last_text == "Привет, мир" and not confirmer.questions
+    executor.policy.confirm_powershell = True
+    assert executor.run(steps, source="llm").status is StepStatus.CANCELLED
+    assert len(confirmer.questions) == 1
 
 
 def test_known_folders_exist() -> None:
@@ -519,6 +527,14 @@ def form() -> Iterator[Form]:
 )
 class TestScreen:
     """describe_screen, click_ui_element и click_screen на окне с настоящими кнопками."""
+
+    def test_turn_context_uses_monitor_or_controls(self, form: Form) -> None:
+        screen = Screen(WindowsDesktop(skip_own=False))
+        caption, image = while_pumping(lambda: screen.snapshot(True))
+        assert "Проверка экрана" in caption and image and image.startswith(b"\xff\xd8")
+        text, image = while_pumping(lambda: screen.snapshot(False))
+        assert "Button «Сохранить»" in text and image is None
+        assert screen.take_image() is None
 
     def test_describe_lists_controls_and_makes_shot(self, form: Form) -> None:
         screen = Screen(WindowsDesktop(skip_own=False))

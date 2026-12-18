@@ -80,7 +80,7 @@ final class Link {
                 JSONObject event = new JSONObject(Frames.read(in));
                 String type = event.getString("type");
                 if (type.equals("ready")) throw new IOException("Repeated greeting");
-                if (!type.equals("pong")) deliver(event);
+                if (!type.equals("pong") || event.has("screen_mode")) deliver(event);
             }
         } catch (Lan.NoWifi e) {
             transientFailure("Подключите телефон по Wi-Fi к той же локальной сети, что и ПК.");

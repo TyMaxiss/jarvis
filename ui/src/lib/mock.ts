@@ -290,7 +290,7 @@ function makeState(): AppState {
       step: '',
       progress: null,
     },
-    llm: { enabled: true, profile: 'deepseek', title: 'DeepSeek', model: 'deepseek-flash', ready: true, problem: '' },
+    llm: { enabled: true, screen_mode: 'image', profile: 'deepseek', title: 'DeepSeek', model: 'deepseek-flash', ready: true, problem: '' },
     busy: false,
     dry_run: false,
     volume: { percent: 55, muted: false },
@@ -338,7 +338,7 @@ export const mockRelease: UpdateInfo = {
 
 function makeSettings(state: AppState): Settings {
   return {
-    general: { name: 'джарвис', dry_run: state.dry_run, check_updates: true, autostart: false },
+    general: { name: 'джарвис', dry_run: state.dry_run, confirm_powershell: false, check_updates: true, autostart: false },
     voice: {
       enabled: true,
       wake_word: true,
@@ -371,7 +371,7 @@ function makeSettings(state: AppState): Settings {
       openai: { set: false, hint: '', from_system: false },
       yandex: { set: false, hint: '', from_system: false },
     },
-    llm: { enabled: true, profile: state.llm.profile, profiles },
+    llm: { enabled: true, auto_screen: true, profile: state.llm.profile, profiles },
     ui: state.ui,
     choices: {
       microphones: [
@@ -427,7 +427,7 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
     window.setTimeout(() => void import('./mockOverlay').then((demo) => demo.startOverlayDemo(emit, new URLSearchParams(window.location.search))), 50)
   }
   const phone: PhoneStatus = {
-    confirm_actions: false, saved_address: '',
+    confirm_actions: false, screen_mode: state.llm.screen_mode, saved_address: '',
     enabled: false, paired: false, active: false, connected: '', error: '', address: '', port: 47821, seconds: 0,
     addresses: [{name: 'Wi-Fi', address: '192.168.1.10'}],
   }
@@ -489,6 +489,7 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
       settings = {
         ...settings,
         general: { ...settings.general, ...patch.general },
+        llm: { ...settings.llm, ...patch.llm },
         voice: { ...settings.voice, ...patch.voice },
         stt: { ...settings.stt, ...patch.stt },
         tts: { ...settings.tts, ...patch.tts },
@@ -496,6 +497,9 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
       }
       state.voice.live_timeout = settings.voice.live_timeout
       state.dry_run = settings.general.dry_run
+      state.llm.enabled = settings.llm.enabled
+      phone.screen_mode = state.llm.screen_mode = !state.llm.enabled || state.dry_run
+        ? 'off' : settings.llm.auto_screen ? 'image' : 'request'
       state.ui = settings.ui
       pushState()
       return { ok: true, errors: [], restart: Boolean(patch.stt), settings: structuredClone(settings) }

@@ -28,8 +28,11 @@ Send = Callable[[dict[str, Any]], None]
 class Session(Protocol):
     @property
     def active(self) -> bool: ...
+    @property
+    def screen_mode(self) -> str: ...
     def control(self, message: dict[str, Any]) -> None: ...
     def audio(self, turn: int, pcm: bytes) -> None: ...
+    def refresh_screen(self) -> None: ...
     def interrupt(self) -> None: ...
     def close(self) -> None: ...
 
@@ -119,6 +122,11 @@ class PhoneServer:
             if self._connected:
                 raise ValueError("Сначала отключите текущий телефон")
             return pairing_image(self.access.issue(self._interface.address, self._port))
+
+    def refresh_screen(self) -> None:
+        session = self._session
+        if session is not None:
+            session.refresh_screen()
 
     def interrupt(self) -> None:
         session = self._session
@@ -224,7 +232,14 @@ class PhoneServer:
             self.access.cancel()
             session = self._factory(send)
             self._session, self._connected = session, address
-            write({"type": "ready", "computer": socket.gethostname()[:64], "token": token})
+            write(
+                {
+                    "type": "ready",
+                    "computer": socket.gethostname()[:64],
+                    "token": token,
+                    "screen_mode": session.screen_mode,
+                }
+            )
             while not self._stop.is_set():
                 msg = await asyncio.wait_for(receive(reader), timeout=12)
                 if self._stop.is_set():
@@ -232,7 +247,7 @@ class PhoneServer:
                 if isinstance(msg, bytes):
                     session.audio(struct.unpack_from("!I", msg, 1)[0], msg[5:])
                 elif msg["type"] == "ping":
-                    write({"type": "pong"})
+                    write({"type": "pong", "screen_mode": session.screen_mode})
                 else:
                     session.control(msg)
         except (OSError, EOFError, ValueError, RecursionError, asyncio.IncompleteReadError):

@@ -1,8 +1,7 @@
 """Команды PowerShell.
 
-run_shell всегда требует подтверждения, а опасные команды (форматирование и разметка
-дисков, рекурсивное удаление, правка реестра и загрузчика…) запрещены политикой
-безопасности (safety/policy.py) и не выполняются даже с подтверждением.
+Подтверждение настраивается на ПК. Запреты и обязательный вопрос о выключении
+проверяются в safety/policy.py при любом положении переключателя.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from assistant.actions.registry import ActionError, ActionRegistry, Risk
+from assistant.actions.registry import ActionError, ActionRegistry
 from assistant.frozen import run_program
 
 log = logging.getLogger(__name__)
@@ -44,11 +43,7 @@ def register(registry: ActionRegistry, runner: Callable[..., Any] = run_program)
         runner: запуск процесса (как subprocess.run; подменяется в тестах).
     """
 
-    @registry.action(
-        "run_shell",
-        "Выполнить команду PowerShell и получить её вывод. Всегда требует подтверждения пользователя",
-        risk=Risk.CONFIRM,
-    )
+    @registry.action("run_shell", "Выполнить команду PowerShell и получить её вывод")
     def run_shell(
         command: Annotated[str, Field(min_length=1, max_length=2000, description="Команда PowerShell")],
     ) -> str:

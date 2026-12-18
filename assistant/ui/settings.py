@@ -43,7 +43,7 @@ log = logging.getLogger(__name__)
 
 # Что интерфейс может менять через save_settings.
 UI_FIELDS: dict[str, frozenset[str]] = {
-    "general": frozenset({"name", "dry_run", "check_updates"}),
+    "general": frozenset({"name", "dry_run", "check_updates", "confirm_powershell"}),
     "voice": frozenset(
         {
             "enabled",
@@ -77,14 +77,16 @@ UI_FIELDS: dict[str, frozenset[str]] = {
         }
     ),
     "ui": frozenset({"theme", "accent", "overlay", "overlay_style", "overlay_keep", "quick_chat_key"}),
-    "llm": frozenset({"enabled"}),
+    "llm": frozenset({"enabled", "auto_screen"}),
 }
 # Что применяется сразу; остальное — после перезапуска (голос, распознавание, голос озвучки, имя).
 LIVE_FIELDS = frozenset(
     {
         ("general", "dry_run"),
+        ("general", "confirm_powershell"),
         ("general", "check_updates"),
         ("llm", "enabled"),
+        ("llm", "auto_screen"),
         ("voice", "live_timeout"),
         ("tts", "volume"),
         *(("ui", key) for key in UI_FIELDS["ui"]),
@@ -469,7 +471,12 @@ def settings_view(config: AppConfig, store: SettingsStore, choices: Choices) -> 
     except ValueError:
         piper_value = str(piper)
     return {
-        "general": {"name": general.name, "dry_run": general.dry_run, "check_updates": general.check_updates},
+        "general": {
+            "name": general.name,
+            "dry_run": general.dry_run,
+            "check_updates": general.check_updates,
+            "confirm_powershell": general.confirm_powershell,
+        },
         "voice": {
             "enabled": voice.enabled,
             "wake_word": voice.wake_word,
@@ -502,6 +509,7 @@ def settings_view(config: AppConfig, store: SettingsStore, choices: Choices) -> 
         "tts_keys": {name: key_view(store, env) for name, env in TTS_KEY_ENVS.items()},
         "llm": {
             "enabled": config.llm.enabled,
+            "auto_screen": config.llm.auto_screen,
             "profile": config.llm.profile,
             "profiles": llm_profiles_view(config, store),
         },

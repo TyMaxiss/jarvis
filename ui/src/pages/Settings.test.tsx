@@ -27,6 +27,22 @@ async function renderPage() {
 }
 
 describe('SettingsPage', () => {
+  it('сразу сохраняет автоматический показ экрана и подтверждения PowerShell по отдельности', async () => {
+    await renderPage()
+    const auto = screen.getByRole('switch', { name: 'Автоматически показывать экран', checked: true })
+    const ask = screen.getByRole('switch', { name: 'Подтверждать команды PowerShell', checked: false })
+    expect((await api.get_state()).llm.screen_mode).toBe('image')
+    await act(async () => { fireEvent.click(auto) })
+    expect(call).toHaveBeenCalledWith('save_settings', { llm: { auto_screen: false } })
+    expect((await api.get_state()).llm.screen_mode).toBe('request')
+    await act(async () => { fireEvent.click(ask) })
+    expect(call).toHaveBeenCalledWith('save_settings', { general: { confirm_powershell: true } })
+    cleanup()
+    await renderPage()
+    expect(screen.getByRole('switch', { name: 'Автоматически показывать экран', checked: false })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Подтверждать команды PowerShell', checked: true })).toBeTruthy()
+  })
+
   it('общая кнопка сразу записывает последнее значение ползунка и ключ выбранного голоса', async () => {
     await renderPage()
     await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'OpenAI' })) })

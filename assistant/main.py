@@ -567,7 +567,13 @@ def make_agent(
     """Агент нейросети с текущими настройками (screen — откуда брать снимок экрана для модели)."""
     attachments = screen.take_image if screen is not None else None
     return Agent(
-        llm, executor, speaker, name=name, window_provider=windows.active_window, attachments=attachments
+        llm,
+        executor,
+        speaker,
+        name=name,
+        window_provider=windows.active_window,
+        attachments=attachments,
+        snapshot=screen.snapshot if screen is not None else None,
     )
 
 
@@ -587,8 +593,9 @@ def build_core(
     screen = Screen()
     registry = build_registry(config, index, speaker, alarms, screen)
     journal_file = log_dir / config.logging.journal
+    policy = SafetyPolicy(confirm_powershell=config.general.confirm_powershell)
     executor = ActionExecutor(
-        registry, SafetyPolicy(), confirmer, ActionJournal(journal_file, masker), dry_run=dry_run
+        registry, policy, confirmer, ActionJournal(journal_file, masker), dry_run=dry_run
     )
     normalizer = Normalizer(config.wake_words, config.matcher.filler_words)
     matcher = Matcher(normalizer, config.matcher, debug=debug)

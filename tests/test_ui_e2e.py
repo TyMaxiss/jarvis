@@ -325,6 +325,7 @@ def test_interface_with_real_python(
     saved = settings.load()
     assert saved.llm.profile == "openai" and saved.ui.theme == "light"
     assert saved.general.confirm_phone_actions
+    assert results["screenDefaults"] and not saved.llm.auto_screen and saved.general.confirm_powershell
     assert saved.general.phone_address == ""
     assert results["pinnedSave"]
     assert (saved.tts.engine, saved.tts.openai_voice, saved.tts.openai_style) == (

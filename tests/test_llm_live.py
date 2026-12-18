@@ -64,7 +64,7 @@ def test_provider_calls_tool_and_answers(tmp_path: Path) -> None:
 
 
 def test_model_sees_screenshot(tmp_path: Path) -> None:
-    """Снимок экрана доходит до модели в формате её API (если в профиле vision: true)."""
+    """В Live сразу уходит искусственная картинка. Рабочий стол теста не читается."""
     from PIL import Image
 
     settings = live_settings()
@@ -81,9 +81,16 @@ def test_model_sees_screenshot(tmp_path: Path) -> None:
     shots = [buffer.getvalue()]
     journal = ActionJournal(tmp_path / "journal.jsonl", SecretMasker.from_environ())
     executor = ActionExecutor(registry, SafetyPolicy(), StaticConfirmer(False), journal)
-    agent = Agent(settings, executor, RecordingSpeaker(), attachments=lambda: shots.pop() if shots else None)
-    result = agent.run("Посмотри на экран через describe_screen и ответь одним словом: какого цвета квадрат?")
+
+    def snapshot(vision: bool) -> tuple[str, bytes]:
+        assert vision
+        return describe_screen(), shots.pop()
+
+    agent = Agent(
+        settings.model_copy(update={"auto_screen": True}), executor, RecordingSpeaker(), snapshot=snapshot
+    )
+    result = agent.run("Какого цвета квадрат? Ответь по-русски одним словом.", live=True)
     log.warning("Нейросеть %s, снимок: %s, ответ «%s»", settings.profile, result.status, result.text)
     assert result.status is AgentStatus.DONE, result.error
-    assert not shots, "describe_screen не вызван"
+    assert not shots and result.requests == 1
     assert "красн" in result.text.lower()

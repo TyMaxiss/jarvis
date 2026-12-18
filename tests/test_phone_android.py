@@ -89,6 +89,10 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
                     parts.append(message["part"])
                 if message["type"] == "played":
                     played.append(message["utterance"])
+                    if message["utterance"] == 1:
+                        # Подсказка на телефоне должна обновиться через pong без переподключения.
+                        cfg.llm.auto_screen = False
+                        host.refresh_screen()
                 control(message)
                 if message["type"] == "stop" and message["id"] == 6:
                     threading.Thread(target=restart, daemon=True).start()

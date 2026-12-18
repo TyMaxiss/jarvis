@@ -7,6 +7,7 @@ general:
   name: джарвис                  # имя ассистента (оно же слово активации)
   name_variants: [джарвиз, жарвис, jarvis]   # как ещё распознаватель может записать имя
   dry_run: false                 # true — действия только пишутся в журнал, но не выполняются
+  confirm_powershell: false      # true — подтверждать команды PowerShell на ПК, включая шаги нейросети
   phone_address: ""              # запоминается при включении доступа на вкладке «Телефон»
   confirm_phone_actions: false   # true — подтверждать рискованные действия. Выключение подтверждается всегда
   debug: false                   # true — подробный лог, включая топ-3 кандидата матчера
@@ -106,6 +107,9 @@ tts:
   volume: 1.0
 
 llm:
+  # Каждая реплика в модель с ПК, из Live и с телефона включает свежий снимок активного монитора
+  # или описание окна для текстовых моделей. Облачный API получит эти данные и может брать плату.
+  auto_screen: true              # false — только по явной просьбе посмотреть экран
   enabled: true                  # false — фразы, которых нет среди команд, в нейросеть не уходят
   profile: deepseek              # deepseek, openai, anthropic, ollama, opencode_go, opencode_zen или свой
   max_steps: 15                  # сколько раз агент может обратиться к нейросети за одну задачу
@@ -123,7 +127,7 @@ llm:
       base_url: https://api.deepseek.com
       model: deepseek-flash
       api_key_env: DEEPSEEK_API_KEY        # в какой переменной .env лежит ключ
-      vision: true                         # понимает картинки: describe_screen прикладывает снимок экрана
+      vision: true                         # модель принимает снимок экрана
       temperature: 0.3
       extra_body: {thinking: {type: disabled}}   # быстрый режим без рассуждений
     openai:

@@ -69,9 +69,16 @@ class FakeDesktop:
     def target_window(self) -> WindowInfo:
         return self.window
 
-    def look(self, hwnd: int) -> tuple[Rect, Image.Image, list[Element]]:
+    def screenshot(self, hwnd: int) -> tuple[Rect, Image.Image]:
         assert hwnd == self.window.hwnd
-        return MONITOR, Image.new("RGB", (MONITOR.width, MONITOR.height), "white"), list(self.elements)
+        return MONITOR, Image.new("RGB", (MONITOR.width, MONITOR.height), "white")
+
+    def visible_elements(self, hwnd: int) -> list[Element]:
+        assert hwnd == self.window.hwnd
+        return list(self.elements)
+
+    def look(self, hwnd: int) -> tuple[Rect, Image.Image, list[Element]]:
+        return *self.screenshot(hwnd), self.visible_elements(hwnd)
 
     def press(self, hwnd: int, choose: Callable[[list[Element]], Element]) -> tuple[Element, str]:
         chosen = choose(list(self.elements))
@@ -161,6 +168,47 @@ def test_describe_keeps_image_for_agent_once() -> None:
     assert image is not None and image.startswith(b"\xff\xd8")  # JPEG
     assert Image.open(io.BytesIO(image)).size == (1280, 720)
     assert screen.take_image() is None  # снимок отдаётся один раз
+
+
+def test_automatic_screen_does_not_cache_jpeg_or_read_controls(monkeypatch: pytest.MonkeyPatch) -> None:
+    desktop = FakeDesktop()
+    screen = Screen(desktop)
+    screen.describe()
+    monkeypatch.setattr(desktop, "visible_elements", lambda _: pytest.fail("Лишний обход окна"))
+    text, image = screen.snapshot(True)
+    assert NOTEPAD.title in text and "1280×720" in text
+    assert image and Image.open(io.BytesIO(image)).size == (1280, 720)
+    assert screen.take_image() is None
+    screen.click_point(300, 56)
+    assert desktop.clicks == [(*SAVE.rect.center, "left", False)]
+
+
+def test_text_context_never_takes_a_picture_or_uses_old_coordinates(monkeypatch: pytest.MonkeyPatch) -> None:
+    desktop = FakeDesktop()
+    screen = Screen(desktop)
+    screen.describe()
+    monkeypatch.setattr(desktop, "screenshot", lambda _: pytest.fail("Текстовая модель не принимает JPEG"))
+    text, image = screen.snapshot(False)
+    assert NOTEPAD.title in text and "Button «Сохранить»" in text
+    assert "click_screen" not in text and image is None and screen.take_image() is None
+    with pytest.raises(ActionError):
+        screen.click_point(300, 56)
+
+
+def test_failed_capture_discards_last_shot(monkeypatch: pytest.MonkeyPatch) -> None:
+    desktop = FakeDesktop()
+    screen = Screen(desktop)
+    screen.describe()
+
+    def locked(hwnd: int) -> None:
+        raise ActionError("Экран заблокирован")
+
+    monkeypatch.setattr(desktop, "screenshot", locked)
+    with pytest.raises(ActionError):
+        screen.snapshot(True)
+    assert screen.take_image() is None
+    with pytest.raises(ActionError):
+        screen.click_point(300, 56)
 
 
 def test_click_point_maps_shot_to_screen() -> None:

@@ -154,7 +154,12 @@ class ActionExecutor:
             cancel: после остановки не запрашивать подтверждение и не начинать следующие шаги.
         """
         context = {"source": source, "command_id": command_id, "phrase": phrase, "request": request}
-        decisions = [self.policy.evaluate(step.action, step.args) for step in planned]
+        approver = confirmer or self.confirmer
+        # У команд с привязанного телефона своя настройка, в том числе у шагов модели.
+        ask_shell = getattr(approver, "confirm_powershell", self.policy.confirm_powershell)
+        decisions = [
+            self.policy.evaluate(step.action, step.args, confirm_powershell=ask_shell) for step in planned
+        ]
 
         forbidden = [(s, d) for s, d in zip(planned, decisions, strict=True) if d.verdict is Verdict.FORBID]
         if forbidden:
@@ -175,7 +180,6 @@ class ActionExecutor:
                 text += f" ({', '.join(sorted(reasons))})"
             # Вопрос о выключении должен быть виден и в сценарии с произвольным названием.
             required = next((d.required_question for d in decisions if d.required_question), "")
-            approver = confirmer or self.confirmer
             if required:
                 text = (
                     required

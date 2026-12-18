@@ -63,6 +63,7 @@ class GeneralConfig(_Section):
     dry_run: bool = Field(False, description="Только логировать действия, не выполняя их")
     debug: bool = Field(False, description="Подробный лог, в том числе топ-3 кандидата матчера")
     check_updates: bool = Field(True, description="Раз в сутки проверять, не вышла ли новая версия")
+    confirm_powershell: bool = Field(False, description="Подтверждать команды PowerShell на ПК")
     phone_address: str = Field("", description="Локальный IPv4 для доступа с телефона. Пусто — выключен")
     confirm_phone_actions: bool = Field(
         False, description="Подтверждать рискованные действия на телефоне. Выключение подтверждается всегда"
@@ -332,6 +333,7 @@ class LlmConfig(_Section):
     """Нейросеть: профиль провайдера и лимиты агента."""
 
     enabled: bool = Field(True, description="false — фразы, которых нет в командах, не обрабатываются")
+    auto_screen: bool = Field(True, description="Прикладывать текущий экран к каждой реплике для модели")
     profile: str = Field("deepseek", description="Какой профиль из profiles использовать")
     profiles: dict[str, LlmProfile] = Field(
         default_factory=lambda: {name: LlmProfile(**data) for name, data in DEFAULT_LLM_PROFILES.items()}
@@ -383,6 +385,21 @@ class LlmConfig(_Section):
     def active(self) -> LlmProfile:
         """Выбранный профиль."""
         return self.profiles[self.profile]
+
+    def only_screen_changed(self, previous: LlmConfig) -> bool:
+        """Можно продолжить Live с тем же провайдером и историей разговора."""
+        return self.auto_screen != previous.auto_screen and self == previous.model_copy(
+            update={"auto_screen": self.auto_screen}
+        )
+
+    @property
+    def screen_mode(self) -> str:
+        """Что получит выбранная модель вместе с репликой с ПК или телефона."""
+        if not self.enabled:
+            return "off"
+        if not self.auto_screen:
+            return "request"
+        return "image" if self.active.vision else "text"
 
 
 class UiConfig(_Section):

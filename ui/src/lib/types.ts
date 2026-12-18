@@ -163,8 +163,11 @@ export interface Scenario {
   steps: number
 }
 
+export type ScreenMode = 'image' | 'text' | 'request' | 'off'
+
 export interface LlmSummary {
   enabled: boolean
+  screen_mode: ScreenMode
   profile: string
   title: string
   model: string
@@ -208,6 +211,7 @@ export interface UpdateState {
 export type PhoneAction = 'status' | 'enable' | 'disable' | 'ask' | 'direct' | 'qr' | 'cancel' | 'stop' | 'forget'
 export interface PhoneStatus {
   enabled: boolean
+  screen_mode: ScreenMode
   confirm_actions: boolean
   saved_address: string
   addresses: Array<{ name: string; address: string }>
@@ -301,6 +305,7 @@ export interface Settings {
   general: {
     name: string
     dry_run: boolean
+    confirm_powershell: boolean
     check_updates: boolean // раз в сутки проверять, не вышла ли новая версия
     autostart: boolean | null // null — автозапуск недоступен
   }
@@ -333,7 +338,7 @@ export interface Settings {
     volume: number
   }
   tts_keys: Record<KeyedEngine, TtsKey>
-  llm: { enabled: boolean; profile: string; profiles: LlmProfileInfo[] }
+  llm: { enabled: boolean; auto_screen: boolean; profile: string; profiles: LlmProfileInfo[] }
   ui: UiSettings
   choices: {
     microphones: Choice[]
@@ -352,7 +357,7 @@ export interface Settings {
 
 export type SettingsPatch = {
   [K in keyof Omit<Settings, 'choices' | 'llm' | 'tts_keys'>]?: Partial<Settings[K]>
-} & { llm?: { enabled?: boolean } }
+} & { llm?: { enabled?: boolean; auto_screen?: boolean } }
 
 export interface SaveResult {
   ok: boolean

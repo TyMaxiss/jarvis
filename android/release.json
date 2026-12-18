@@ -1,40 +1,40 @@
 {
-  "version": "0.11.3",
-  "draft": "https://api.github.com/repos/TyMaxiss/jarvis/releases/487187820",
-  "blob": "06f8612f0440e4b5fa030e6c9802a72abc87d18e",
+  "version": "0.11.4",
+  "draft": "https://api.github.com/repos/TyMaxiss/jarvis/releases/488190703",
+  "blob": "f999e5f1182590a04546445253f6494a05b374d8",
   "reuse": [
     [
-      702,
+      706,
       "classes.dex"
     ],
     [
-      1178,
+      1182,
       "lib/arm64-v8a/libsherpa-onnx-jni.so"
     ],
     [
-      1245,
+      1249,
       "lib/armeabi-v7a/libsherpa-onnx-jni.so"
     ],
     [
-      1300,
+      1304,
       "lib/x86/libonnxruntime.so"
     ],
     [
-      1359,
+      1363,
       "lib/x86/libsherpa-onnx-jni.so"
     ],
     [
-      1421,
+      1425,
       "lib/x86_64/libsherpa-onnx-jni.so"
     ],
     [
-      496542,
+      496546,
       "assets/piper/espeak-ng-data/ru_dict"
     ],
     [
-      496616,
+      496620,
       "assets/piper/ru_RU-dmitri-medium.onnx"
     ]
   ],
-  "sha256": "e3b9031846d402bf32a49db67f634afed6e9ffc1a3bc56a5a3e2f47a104a0417"
+  "sha256": "c7e339cf586bbd46625324c19d6868f623088dd781e919e3b285e8ec3d78c409"
 }

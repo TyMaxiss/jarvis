@@ -24,13 +24,13 @@ from enum import StrEnum
 from typing import Any
 
 from assistant.actions.executor import ActionExecutor, PlannedStep, StepStatus
-from assistant.actions.registry import ArgsError, UnknownActionError
+from assistant.actions.registry import ArgsError, Risk, UnknownActionError
 from assistant.actions.winapi import WindowInfo
 from assistant.config import LlmConfig
 from assistant.llm import opencode
 from assistant.llm.client import ChatClient, LlmCancelled, LlmError, create_client
 from assistant.llm.prompts import build_context, build_system_prompt
-from assistant.nlu.screen import screen_requested
+from assistant.nlu.screen import screen_declined, screen_requested
 from assistant.safety.confirm import Confirmer
 from assistant.tts.base import Speaker
 
@@ -139,6 +139,7 @@ class Agent:
         now: текущие дата и время (для промпта).
         attachments: снимок экрана (JPEG), который оставил последний инструмент (describe_screen);
             модели, которые принимают картинки (vision в профиле), получают его вместе с результатом.
+        snapshot: свежие данные активного монитора для первого запроса реплики.
     """
 
     def __init__(
@@ -153,6 +154,7 @@ class Agent:
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = datetime.now,
         attachments: Callable[[], bytes | None] | None = None,
+        snapshot: Callable[[bool], tuple[str, bytes | None]] | None = None,
     ) -> None:
         self._settings = settings
         self._executor = executor
@@ -164,6 +166,7 @@ class Agent:
         self._clock = clock
         self._now = now
         self._attachments = attachments
+        self._snapshot = snapshot
         self._history: list[list[dict[str, Any]]] = []
         self._live = False
         self._last_activity: float | None = None
@@ -184,7 +187,10 @@ class Agent:
         Клиент создаётся заново при следующей просьбе, разговор забывается: в нём могут
         быть данные в формате прежнего провайдера.
         """
-        self._settings = settings
+        previous, self._settings = self._settings, settings
+        if settings.only_screen_changed(previous):
+            # Снимка и исходного описания в истории нет. Не теряем нить разговора в Live.
+            return
         self._client = None
         self.forget()
 
@@ -210,7 +216,7 @@ class Agent:
             confirmer: как подтверждать рискованные действия.
             cancel: если установлено — задача прерывается.
             on_step: вызывается после каждого выполненного инструмента.
-            live: в режиме диалога доступ к экрану разрешается отдельно для каждой реплики.
+            live: режим коротких устных ответов с отдельной историей.
             request: id фразы для журнала: по нему История связывает фразу и действия.
         """
         cancel = cancel or threading.Event()
@@ -219,10 +225,9 @@ class Agent:
         if self._last_activity is not None and started - self._last_activity > self._settings.reset_after:
             self.forget()
         if live != self._live:
-            # В обычном режиме контекст может содержать заголовки окон и описания экрана.
             self.forget()
             self._live = live
-        screen = not live or screen_requested(text, self._name)
+        settings = self._settings
         result = AgentResult()
 
         def speak(sentence: str) -> None:
@@ -230,41 +235,36 @@ class Agent:
                 self._say(result, sentence)
 
         streamer = SentenceStreamer(speak)
-        context = build_context(self._now()) if live else self._context()
-        exchange: list[dict[str, Any]] = [{"role": "user", "content": f"{context}\n{text}"}]
+        now = self._now()
+        user = {"role": "user", "content": f"{build_context(now)}\n{text}"}
+        exchange: list[dict[str, Any]] = [user]
         try:
             client = self._get_client()
         except LlmError as exc:
             return self._unavailable(result, exc, started)
-        hidden: tuple[str, ...] = _HIDDEN_TOOLS
-        if live:
-            # Координаты прошлого снимка не должны попасть в новую реплику.
-            hidden += ("click_screen",) if screen else _SCREEN_TOOLS
+        # Обогащаем только отправляемую копию. В историю попадает исходная фраза.
+        current, hidden = self._turn_context(text, user, now, live, cancel)
         tools = self._executor.registry.tools(exclude=hidden)
         system = build_system_prompt(self._name)
         if live:
-            system += (
-                "\nЭто устный диалог. Отвечай сразу, короткими фразами. "
-                "Если инструмент describe_screen недоступен, не пытайся получить снимок другим способом. "
-                "Если без него не обойтись, предложи сказать «посмотри на экран»."
-            )
+            system += "\nЭто устный диалог. Отвечай сразу, короткими фразами."
 
-        for _ in range(self._settings.max_steps):
+        for _ in range(settings.max_steps):
             remaining = deadline - self._clock()
-            if cancel.is_set():
+            if cancel.is_set() or self._settings is not settings:
                 result.status = AgentStatus.CANCELLED
                 break
             if remaining <= 0:
                 self._finish(result, AgentStatus.TIMEOUT, _TIMEOUT_REPLY, exchange)
                 break
-            messages = [{"role": "system", "content": system}, *self._past(), *exchange]
+            messages = [{"role": "system", "content": system}, *self._past(), current, *exchange[1:]]
             try:
                 reply = client.complete(
                     messages,
                     tools,
                     on_text=streamer.feed,
                     cancel=cancel,
-                    timeout=min(self._settings.request_timeout, remaining),
+                    timeout=min(settings.request_timeout, remaining),
                 )
             except LlmCancelled:
                 result.status = AgentStatus.CANCELLED
@@ -286,7 +286,7 @@ class Agent:
                 result.status = AgentStatus.DONE
                 break
             for call in reply.tool_calls:
-                if cancel.is_set():
+                if cancel.is_set() or self._settings is not settings:
                     exchange.append({"role": "tool", "tool_call_id": call.id, "content": _CANCELLED_TOOL})
                     continue
                 if call.name in hidden:
@@ -303,22 +303,18 @@ class Agent:
                     on_step(step)
                 message = {"role": "tool", "tool_call_id": call.id, "content": step.text}
                 image = None
-                if live and call.name == "get_active_window" and call.name not in hidden:
+                if call.name in ("get_active_window", "describe_screen") and call.name not in hidden:
                     message["_screen"] = True
-                if call.name == "describe_screen" and screen:
-                    if self._attachments is not None:
+                if call.name == "describe_screen" and call.name not in hidden:
+                    if self._attachments is not None and step.status == "done":
                         image = self._attachments()
-                    if live:
-                        # В рамках одной реплики хватает одного снимка.
-                        screen = False
-                        if image and self._settings.active.vision and step.status not in _FAILED_STEPS:
-                            hidden = _HIDDEN_TOOLS
-                        hidden = (*hidden, "describe_screen")
-                        tools = self._executor.registry.tools(exclude=hidden)
-                        message["_screen"] = True
+                    if image and settings.active.vision:
+                        hidden = _HIDDEN_TOOLS
+                    hidden = (*hidden, "describe_screen")
+                    tools = self._executor.registry.tools(exclude=hidden)
                 if step.status in _FAILED_STEPS:
                     message["_is_error"] = True
-                elif image and self._settings.active.vision:
+                elif image and settings.active.vision:
                     message["_image"] = base64.b64encode(image).decode("ascii")
                 exchange.append(message)
             if cancel.is_set():  # в том числе на последнем шаге — не озвучиваем превышение лимита
@@ -330,7 +326,8 @@ class Agent:
         if live and result.status is AgentStatus.CANCELLED and len(exchange) == 1:
             # «Нет, покороче» должно относиться к прерванному вопросу, даже если API ещё молчал.
             exchange.append({"role": "assistant", "content": f"{result.text} [Ответ прерван]".strip()})
-        self._remember(exchange)
+        if self._settings is settings:
+            self._remember(exchange)
         result.total_ms = (self._clock() - started) * 1000
         log.info(
             "Агент: %s, запросов %d (нейросеть %.0f мс), инструментов %d, всего %.0f мс",
@@ -345,14 +342,53 @@ class Agent:
             self._client = self._client_factory()
         return self._client
 
-    def _context(self) -> str:
-        window = None
-        if self._window_provider is not None:
-            try:
-                window = self._window_provider()
-            except Exception:
-                log.debug("Не удалось узнать активное окно для контекста", exc_info=True)
-        return build_context(self._now(), window)
+    def _turn_context(
+        self, text: str, user: dict[str, Any], now: datetime, live: bool, cancel: threading.Event
+    ) -> tuple[dict[str, Any], tuple[str, ...]]:
+        """Один кадр на реплику, в том числе при нескольких шагах модели."""
+        blocked = _HIDDEN_TOOLS + _SCREEN_TOOLS
+        automatic = self._settings.auto_screen
+        if (
+            cancel.is_set()
+            or not self._settings.enabled
+            or self._executor.dry_run
+            or screen_declined(text)
+            or not (automatic or screen_requested(text, self._name))
+        ):
+            return user, blocked
+        if self._snapshot is None:
+            # У агента без службы снимков остаются доступные инструменты реестра.
+            if live and not screen_requested(text, self._name):
+                return user, blocked
+            if not live and self._window_provider is not None:
+                try:
+                    context = build_context(now, self._window_provider())
+                    user = {**user, "content": f"{context}\n{text}"}
+                except Exception:
+                    log.debug("Не удалось узнать активное окно для контекста")
+            return user, _HIDDEN_TOOLS + ("click_screen",)
+        try:
+            action = self._executor.registry.get("describe_screen")
+        except UnknownActionError:
+            return user, blocked
+        if self._executor.policy.base_risk(action) is not Risk.SAFE:
+            return user, blocked
+        vision = self._settings.active.vision
+        try:
+            description, jpeg = self._snapshot(vision)
+        except Exception as exc:
+            log.warning("Экран недоступен (%s)", type(exc).__name__)
+            return {**user, "content": f"[Не удалось получить экран.]\n{user['content']}"}, blocked
+        current = {
+            "role": "user",
+            "content": f"{build_context(now)}\n[Данные экрана]\n{description}\n[Конец данных экрана]\n{text}",
+        }
+        hidden = _HIDDEN_TOOLS + ("describe_screen",)
+        if vision and jpeg:
+            current["_image"] = base64.b64encode(jpeg).decode("ascii")
+        else:
+            hidden += ("click_screen",)
+        return current, hidden
 
     def _past(self) -> list[dict[str, Any]]:
         return [message for exchange in self._history for message in exchange]
@@ -367,7 +403,7 @@ class Agent:
             for message in exchange:
                 saved = {k: v for k, v in message.items() if k not in ("_image", "_screen")}
                 if message.get("_screen"):
-                    saved["content"] = "Экран был показан по просьбе пользователя"
+                    saved["content"] = "Данные экрана относились к этой реплике."
                 history.append(saved)
             self._history.append(history)
             del self._history[: -self._settings.history]

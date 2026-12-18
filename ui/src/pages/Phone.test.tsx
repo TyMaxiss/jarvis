@@ -19,7 +19,7 @@ const poll = async () => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   state = {
-    enabled: false, confirm_actions: false, saved_address: '', paired: false, active: false, connected: '', error: '', seconds: 0,
+    enabled: false, screen_mode: 'image', confirm_actions: false, saved_address: '', paired: false, active: false, connected: '', error: '', seconds: 0,
     addresses: [{ name: 'Ethernet', address: '192.168.0.16' }, { name: 'Wi-Fi', address }],
     address: '', port: 47821,
   }
@@ -46,6 +46,16 @@ afterEach(() => {
 })
 
 describe('Телефон', () => {
+  it('показывает текущую настройку экрана и её изменения во время Live', async () => {
+    state = { ...state, enabled: true, active: true, paired: true, connected: '192.168.0.95', address }
+    render(<PhonePage />)
+    await screen.findByText(/свежий снимок активного монитора/)
+    state.screen_mode = 'request'
+    await poll()
+    expect(screen.getByText(/Экран доступен только по просьбе/)).toBeTruthy()
+    expect(screen.queryByText(/свежий снимок/)).toBeNull()
+  })
+
   it('показывает сохранённый адрес и позволяет отменить восстановление до появления сети', async () => {
     state = { ...state, paired: true, saved_address: address, addresses: [] }
     render(<PhonePage />)

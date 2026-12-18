@@ -16,20 +16,23 @@ from assistant.llm.client import LlmError, LlmRefused, LlmReply, ToolCall
 
 
 def response_input(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Сообщения агента → input. Снимок относится к результату конкретного инструмента."""
+    """Сообщения агента → input. Снимок может быть у реплики или результата инструмента."""
     items: list[dict[str, Any]] = []
     for message in messages:
         role = message["role"]
         if role == "assistant" and "_native" in message:
             # Сохраняем порядок, phase сообщений и связь вызовов с рассуждениями.
             items.extend(message["_native"])
-        elif role == "tool":
+        elif role in ("user", "tool"):
             output = message["content"]
             if image := message.get("_image"):
                 output = [
                     {"type": "input_text", "text": output},
                     {"type": "input_image", "image_url": f"data:image/jpeg;base64,{image}"},
                 ]
+            if role == "user":
+                items.append({"role": role, "content": output})
+                continue
             items.append(
                 {"type": "function_call_output", "call_id": message["tool_call_id"], "output": output}
             )

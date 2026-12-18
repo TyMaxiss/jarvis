@@ -68,6 +68,10 @@ class PhoneConfirmation:
     def listening(self) -> bool:
         return bool(self._question)
 
+    @property
+    def confirm_powershell(self) -> bool:
+        return self._ask
+
     def reset(self) -> None:
         with self._lock:
             self._cancelled = False
@@ -204,6 +208,21 @@ class PhoneSession:
     def active(self) -> bool:
         return self._active or self._speech.speaking
 
+    @property
+    def screen_mode(self) -> str:
+        # В телефон передаётся только название режима, без содержимого экрана.
+        cfg = self._config()
+        return "off" if cfg.general.dry_run else cfg.llm.screen_mode
+
+    def refresh_screen(self) -> None:
+        """Переключение экрана не завершает Live на телефоне."""
+        agent = self._pipeline.agent
+        automatic = self._config().llm.auto_screen
+        if agent is not None and agent.settings.auto_screen != automatic:
+            if not automatic:
+                self._pipeline.cancel()
+            agent.reconfigure(agent.settings.model_copy(update={"auto_screen": automatic}))
+
     def _emit(self, data: dict[str, Any]) -> None:
         if self._closed:
             return
@@ -228,6 +247,7 @@ class PhoneSession:
             self._cancelled.clear()
             self._confirmation.reset()
             self._pipeline.set_agent(self._make_agent(self._speech))
+            self.refresh_screen()
             self._active = True
             self._loop.set_live_timeout(self._config().voice.live_timeout)
             # Старые клиенты не показывают смену режима. У них «Команда» всегда однократная.
@@ -280,7 +300,7 @@ class PhoneSession:
         try:
             choose = self._confirmation.choose_save if self._save_choices else None
             with self._routed.reply_to(self._speech), phone_dialogs(choose, self._cancelled):
-                # В обоих режимах телефона экран разрешается только на одну явную просьбу.
+                # Оба режима телефона используют правила экрана и контекст Live.
                 return self._pipeline.handle_text(
                     text, "phone", confirmer, live=True, interrupted=self._cancelled
                 )
@@ -296,7 +316,7 @@ class PhoneSession:
         elif state in ("listening", "capturing", "recognizing"):
             live = self._loop.live
             self._recording = not self._interrupted.is_set() and (live or state != "recognizing")
-            self._emit({"type": state, "live": live})
+            self._emit({"type": state, "live": live, "screen_mode": self.screen_mode})
         elif state == "recognized" and not self._interrupted.is_set():
             # Перебивание отменяет предыдущую фразу, следующей нужен новый вопрос и своя отмена.
             self._cancelled.clear()

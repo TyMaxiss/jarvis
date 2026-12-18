@@ -42,8 +42,8 @@ def _close_app_rule(args: BaseModel) -> Decision | None:
     return None
 
 
-# Команды PowerShell и cmd, которые не выполняются даже с подтверждением. Список не может
-# быть полным, поэтому любая другая команда run_shell всё равно требует подтверждения.
+# Команды PowerShell и cmd, которые не выполняются даже с подтверждением.
+# Список блокирует известные опасные операции, но не изолирует произвольные скрипты.
 # [^|;&\n]* — в пределах одной команды конвейера.
 SHELL_DENYLIST: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern, re.IGNORECASE), what)
@@ -76,7 +76,7 @@ _SHELL_SHUTDOWN = re.compile(
 
 
 def _shell_rule(args: BaseModel) -> Decision | None:
-    """Опасная команда запрещена; любая другая и так требует подтверждения (риск confirm)."""
+    """Запреты и вопрос о выключении действуют даже без обычных подтверждений."""
     command = str(getattr(args, "command", ""))
     for pattern, what in SHELL_DENYLIST:
         if pattern.search(command):
@@ -110,18 +110,33 @@ class SafetyPolicy:
 
     Args:
         forbidden_actions: имена действий, запрещённых настройками.
+        confirm_powershell: запрашивать подтверждение PowerShell для команд с ПК.
     """
 
-    def __init__(self, forbidden_actions: Iterable[str] = ()) -> None:
+    def __init__(self, forbidden_actions: Iterable[str] = (), *, confirm_powershell: bool = False) -> None:
         self._forbidden = frozenset(forbidden_actions)
+        self.confirm_powershell = confirm_powershell
 
-    def evaluate(self, action: Action, args: BaseModel) -> Decision:
-        """Возвращает самое строгое из решений: по уровню риска и по правилам аргументов."""
+    def base_risk(self, action: Action, *, confirm_powershell: bool | None = None) -> Risk:
+        """Риск до проверки аргументов, общий для исполнителя и редактора команд."""
         if action.name in self._forbidden or action.risk is Risk.FORBIDDEN:
+            return Risk.FORBIDDEN
+        if action.name == "run_shell":
+            ask = self.confirm_powershell if confirm_powershell is None else confirm_powershell
+            if ask:
+                return Risk.CONFIRM
+        return action.risk
+
+    def evaluate(
+        self, action: Action, args: BaseModel, *, confirm_powershell: bool | None = None
+    ) -> Decision:
+        """Возвращает самое строгое из решений по уровню риска и по правилам аргументов."""
+        risk = self.base_risk(action, confirm_powershell=confirm_powershell)
+        if risk is Risk.FORBIDDEN:
             return Decision(Verdict.FORBID, "действие запрещено")
         if action.name == "shutdown":
             return _SHUTDOWN
-        decision = Decision(Verdict.CONFIRM if action.risk is Risk.CONFIRM else Verdict.ALLOW)
+        decision = Decision(Verdict.CONFIRM if risk is Risk.CONFIRM else Verdict.ALLOW)
         rule = _ARG_RULES.get(action.name)
         extra = rule(args) if rule else None
         if extra and (extra.required_question or _SEVERITY[extra.verdict] > _SEVERITY[decision.verdict]):

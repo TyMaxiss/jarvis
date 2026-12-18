@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import subprocess
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -13,6 +14,7 @@ from typing import Annotated, Any
 import pytest
 from pydantic import Field
 
+from assistant.actions import shell
 from assistant.actions.executor import ActionExecutor
 from assistant.actions.registry import ActionRegistry, Risk
 from assistant.actions.winapi import WindowInfo
@@ -48,6 +50,7 @@ class World:
         confirm: bool = True,
         dry_run: bool = False,
         attachments: Callable[[], bytes | None] | None = None,
+        snapshot: Callable[[bool], tuple[str, bytes | None]] | None = None,
         **settings: Any,
     ) -> None:
         self.calls: list[str] = []
@@ -89,7 +92,7 @@ class World:
 
         self.journal_path = tmp_path / "journal.jsonl"
         self.confirmer = StaticConfirmer(confirm)
-        executor = ActionExecutor(
+        self.executor = executor = ActionExecutor(
             registry,
             SafetyPolicy(),
             self.confirmer,
@@ -108,6 +111,7 @@ class World:
             clock=self.clock,
             now=lambda: datetime(2026, 10, 21, 18, 30),
             attachments=attachments,
+            snapshot=snapshot,
         )
 
     def request(self, index: int) -> list[dict[str, Any]]:
@@ -296,6 +300,175 @@ def test_dry_run_does_not_execute(tmp_path: Path) -> None:
     assert w.request(1)[-1]["content"].startswith("[dry-run]")
 
 
+def fake_shell(world: World) -> None:
+    def runner(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        world.calls.append(args[-1])
+        return subprocess.CompletedProcess(args, 0, stdout="Тест")
+
+    shell.register(world.registry, runner=runner)
+
+
+@pytest.mark.parametrize("ask", [False, True])
+def test_model_powershell_obeys_desktop_setting(tmp_path: Path, ask: bool) -> None:
+    world = World(
+        tmp_path, [tool_reply(("run_shell", {"command": "Get-Date"})), text_reply("Ок.")], confirm=False
+    )
+    fake_shell(world)
+    world.executor.policy.confirm_powershell = ask
+    world.agent.run("Скажи дату", live=True)
+    assert bool(world.confirmer.questions) is ask
+    assert len(world.calls) == int(not ask)
+
+
+class Frames:
+    def __init__(self) -> None:
+        self.modes: list[bool] = []
+
+    def __call__(self, vision: bool) -> tuple[str, bytes | None]:
+        self.modes.append(vision)
+        index = len(self.modes)
+        return f"Заголовок-{index}", f"jpeg{index}".encode() if vision else None
+
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("vision", [True, False])
+def test_fresh_screen_per_phrase_in_first_request_only_for_that_turn(
+    tmp_path: Path, live: bool, vision: bool
+) -> None:
+    frames = Frames()
+    w = World(
+        tmp_path,
+        [
+            tool_reply(("describe_screen", {}), ("volume_set", {"percent": 50})),
+            text_reply("Ок."),
+            text_reply("Да."),
+        ],
+        snapshot=frames,
+        profiles={"ollama": {"vision": vision}},
+    )
+    assert w.settings.auto_screen
+    result = w.agent.run("Куда нажать?", live=live)
+    assert result.steps[0].status == "forbidden"
+    assert result.requests == 2 and frames.modes == [vision]
+    assert w.request(0)[1] == w.request(1)[1]
+    first = str(w.request(0)[1])
+    assert "Заголовок-1" in first and "Куда нажать?" in first
+    assert ("data:image/jpeg;base64,anBlZzE=" in first) is vision
+    assert "Заголовок" not in str(w.journal()) and "anBlZzE=" not in str(w.journal())
+    w.agent.run("А теперь?", live=live)
+    assert frames.modes == [vision, vision]
+    second = str(w.request(2))
+    assert "Заголовок-2" in second and "Куда нажать?" in second and "А теперь?" in second
+    assert "Заголовок-1" not in second and "anBlZzE=" not in second
+    assert ("data:image/jpeg;base64,anBlZzI=" in second) is vision
+    assert second.count("data:image/") == int(vision)
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_manual_screen_only_for_explicit_request(tmp_path: Path, live: bool) -> None:
+    frames = Frames()
+    w = World(
+        tmp_path,
+        [
+            tool_reply(("describe_screen", {}), ("get_active_window", {})),
+            text_reply("Нет."),
+            text_reply("Вот."),
+            text_reply("Да."),
+        ],
+        snapshot=frames,
+        auto_screen=False,
+        profiles={"ollama": {"vision": True}},
+    )
+    result = w.agent.run("Расскажи о море", live=live)
+    assert not frames.modes
+    assert [s.status for s in result.steps] == ["forbidden", "forbidden"]
+    assert "notepad" not in str(w.request(0))
+    w.agent.run("Посмотри на экран", live=live)
+    assert frames.modes == [True] and "Заголовок-1" in str(w.request(2))
+    w.agent.run("А теперь?", live=live)
+    assert frames.modes == [True] and "Заголовок" not in str(w.request(3))
+    assert "image/jpeg" not in str(w.request(3))
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Не смотри на экран, просто ответь",
+        "Что на экране, только не делай скриншот",
+        "Ответь без доступа к экрану",
+        "Без снимка",
+        "Без экрана",
+        "Не отправляй снимок экрана",
+        "Экран не отправляй",
+        "Не прикладывай скрин",
+    ],
+)
+def test_one_turn_screen_refusal_overrides_default(tmp_path: Path, phrase: str) -> None:
+    frames = Frames()
+    w = World(
+        tmp_path, [tool_reply(("describe_screen", {})), text_reply("Ок."), text_reply("Да.")], snapshot=frames
+    )
+    result = w.agent.run(phrase, live=True)
+    assert not frames.modes and result.steps[0].status == "forbidden"
+    w.agent.run("Не надо менять файл, объясни ошибку", live=True)
+    assert frames.modes == [False]
+
+
+def test_screen_capture_failure_has_no_stale_context(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    frames = Frames()
+
+    def capture(vision: bool) -> tuple[str, bytes | None]:
+        if frames.modes:
+            raise OSError("Личный документ")
+        return frames(vision)
+
+    w = World(
+        tmp_path,
+        [text_reply("Да."), text_reply("Нет.")],
+        snapshot=capture,
+        profiles={"ollama": {"vision": True}},
+    )
+    w.agent.run("Привет", live=True)
+    assert w.agent.run("А теперь?", live=True).ok
+    assert "Не удалось получить экран" in str(w.request(1))
+    assert "Заголовок-1" not in str(w.request(1)) and "image/jpeg" not in str(w.request(1))
+    assert "Личный документ" not in str(w.request(1)) + caplog.text
+
+
+def test_screen_skipped_when_cancelled_forbidden_unavailable_or_dry(tmp_path: Path) -> None:
+    frames = Frames()
+    w = World(tmp_path, [text_reply("Да."), text_reply("Нет.")], snapshot=frames, dry_run=True)
+    w.agent.run("Привет")
+    w.executor.dry_run = False
+    cancelled = threading.Event()
+    cancelled.set()
+    assert w.agent.run("Что там?", cancel=cancelled).status == AgentStatus.CANCELLED
+    w.executor.policy = SafetyPolicy(["describe_screen"])
+    w.agent.run("Посмотри на экран")
+    w.executor.policy = SafetyPolicy()
+
+    def unavailable() -> Any:
+        raise LlmError("нет ключа")
+
+    agent = Agent(w.settings, w.executor, w.speaker, snapshot=frames, client_factory=unavailable)
+    assert agent.run("Привет").status == AgentStatus.ERROR
+    assert not frames.modes
+
+
+def test_cancel_during_screen_capture_never_sends_image(tmp_path: Path) -> None:
+    stop = threading.Event()
+
+    def capture(vision: bool) -> tuple[str, bytes | None]:
+        stop.set()
+        return "Личное", b"private"
+
+    w = World(tmp_path, [], snapshot=capture, profiles={"ollama": {"vision": True}})
+    assert w.agent.run("Куда нажать?", cancel=stop, live=True).status == AgentStatus.CANCELLED
+    assert not w.fake.requests
+
+
 class Shots:
     """Снимок, который оставляет describe_screen: отдаётся один раз."""
 
@@ -312,7 +485,9 @@ class Shots:
 def screen_world(tmp_path: Path, vision: bool) -> tuple[World, Shots]:
     shots = Shots()
     replies = [tool_reply(("describe_screen", {})), text_reply("Открыт Блокнот."), text_reply("Да.")]
-    world = World(tmp_path, replies, attachments=shots.take, profiles={"ollama": {"vision": vision}})
+    world = World(
+        tmp_path, replies, attachments=shots.take, profiles={"ollama": {"vision": vision}}, auto_screen=False
+    )
     shots.pending = b"\xff\xd8jpeg"
     return world, shots
 
@@ -459,6 +634,7 @@ def test_live_active_window_and_click_are_limited_to_requested_turn(tmp_path: Pa
             text_reply("Нет доступа."),
         ],
         attachments=lambda: b"jpeg",
+        auto_screen=False,
         profiles={"ollama": {"vision": True}},
     )
 

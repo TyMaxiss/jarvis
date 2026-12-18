@@ -1,4 +1,11 @@
-import type { AppState, VoiceState } from './types'
+import type { AppState, ScreenMode, VoiceState } from './types'
+
+export const screenHint: Record<ScreenMode, string> = {
+  image: 'С каждой репликой модель получает свежий снимок активного монитора ПК.',
+  text: 'С каждой репликой модель получает описание активного окна ПК и его элементов.',
+  request: 'Экран доступен только по просьбе, например «Что сейчас на экране?»',
+  off: 'Передача экрана выключена.',
+}
 
 const voiceStates: Record<VoiceState, string> = {
   off: 'Голос выключен',

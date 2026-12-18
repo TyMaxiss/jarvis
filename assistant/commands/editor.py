@@ -36,6 +36,7 @@ from assistant.commands.loader import (
     to_plain,
 )
 from assistant.nlu.matcher import Matcher
+from assistant.safety.policy import SafetyPolicy
 
 log = logging.getLogger(__name__)
 
@@ -383,19 +384,20 @@ def window_for(command: Command) -> WindowInfo:
     return WindowInfo(0, titles[0], "", 0, processes[0])
 
 
-def action_catalog(registry: ActionRegistry) -> list[dict[str, Any]]:
+def action_catalog(registry: ActionRegistry, policy: SafetyPolicy | None = None) -> list[dict[str, Any]]:
     """Действия для «+ Действие»: по группам, с JSON-схемой параметров для формы шага."""
+    policy = policy or SafetyPolicy()
     groups = [*ACTION_GROUPS.values(), _OTHER_GROUP]
     items = [
         {
             "name": action.name,
             "description": action.description,
-            "risk": action.risk.value,
+            "risk": risk.value,
             "group": ACTION_GROUPS.get(action.func.__module__.rsplit(".", 1)[-1], _OTHER_GROUP),
             "schema": action.parameters_schema(),
         }
         for action in registry
-        if action.risk is not Risk.FORBIDDEN
+        if (risk := policy.base_risk(action)) is not Risk.FORBIDDEN
     ]
     return sorted(items, key=lambda item: groups.index(item["group"]))
 

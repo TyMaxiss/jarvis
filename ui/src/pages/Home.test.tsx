@@ -71,6 +71,21 @@ it('главная не запрашивает состояние телефон
   expect(screen.queryByRole('button', { name: 'Отключить доступ' })).toBeNull()
 })
 
+it('подсказка Live обновляется при смене способа передачи экрана', async () => {
+  const state = await createMockApi(() => {}).get_state()
+  const home = (screen_mode: AppState['llm']['screen_mode'], live: boolean) => (
+    <Home state={{ ...state, llm: { ...state.llm, screen_mode }, voice: { ...state.voice, live } }} onOpenSettings={() => {}} />
+  )
+  const view = render(home('image', false))
+  expect(screen.getByText(/свежий снимок активного монитора/)).toBeTruthy()
+  view.rerender(home('text', true))
+  expect(screen.getByText(/описание активного окна/)).toBeTruthy()
+  view.rerender(home('request', true))
+  expect(screen.getByText(/Экран доступен только по просьбе/)).toBeTruthy()
+  view.rerender(home('off', true))
+  expect(screen.getByText(/Передача экрана выключена/)).toBeTruthy()
+})
+
 describe('Кнопка микрофона', () => {
   async function stateWith(voiceState: AppState['voice']['state'], busy = false, enabled = true): Promise<AppState> {
     const state = await createMockApi(() => {}).get_state()
