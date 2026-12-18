@@ -338,9 +338,8 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
             case "off": note = R.string.screen_off; break;
             default: note = R.string.screen_unknown;
         }
-        TextView privacy = findViewById(R.id.privacy);
-        String content = getString(R.string.privacy, getString(note));
-        if (!content.contentEquals(privacy.getText())) privacy.setText(content);
+        TextView mode = findViewById(R.id.screen_mode);
+        if (!getString(note).contentEquals(mode.getText())) mode.setText(note);
     }
 
     @Override public void message(Link source, JSONObject msg) {

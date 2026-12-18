@@ -72,6 +72,11 @@
                     android:text="@string/start" android:accessibilityLiveRegion="polite" />
                 <TextView android:id="@+id/hint" style="@style/Text.Note" android:layout_marginTop="7dp"
                     android:text="@string/once_info" />
+                <TextView android:id="@+id/screen_mode" style="@style/Text.Note"
+                    android:layout_width="wrap_content" android:layout_marginTop="10dp"
+                    android:drawableStart="@drawable/ic_monitor" android:drawablePadding="6dp"
+                    android:textColor="#C2B7FF" android:textSize="13sp" android:accessibilityLiveRegion="polite"
+                    android:text="@string/screen_unknown" />
                 <LinearLayout android:id="@+id/transcript" style="@style/Panel" android:visibility="gone">
                     <TextView style="@style/Text.Speaker" android:text="@string/you" />
                     <TextView android:id="@+id/heard" style="@style/Text" android:gravity="start" />
@@ -82,8 +87,8 @@
                 </LinearLayout>
                 <TextView android:id="@+id/voice_note" style="@style/Text.Note" android:layout_marginTop="18dp"
                     android:textSize="13sp" android:text="@string/offline_voice" android:visibility="gone" />
-                <TextView android:id="@+id/privacy" style="@style/Text.Note" android:layout_marginTop="24dp" android:textSize="13sp"
-                    android:drawableStart="@drawable/ic_lock" android:drawablePadding="8dp" android:text="@string/screen_unknown" />
+                <TextView style="@style/Text.Note" android:layout_marginTop="20dp" android:textSize="13sp"
+                    android:drawableStart="@drawable/ic_lock" android:drawablePadding="8dp" android:text="@string/privacy" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
