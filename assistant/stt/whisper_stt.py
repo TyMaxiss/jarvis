@@ -599,11 +599,10 @@ class WhisperSTT:
             finally:
                 self._inference_lock.release()
 
-        worker = threading.Thread(target=recognize, name="whisper-live", daemon=True)
         if not self._inference_lock.acquire(blocking=False):
             return None
         try:
-            worker.start()
+            threading.Thread(target=recognize, name="whisper-live", daemon=True).start()
         except RuntimeError:
             self._inference_lock.release()
             log.debug("Не удалось запустить распознавание в паузе", exc_info=True)

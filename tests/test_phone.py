@@ -677,8 +677,14 @@ def test_live_phone_waits_for_confirmed_end_even_if_whisper_is_ready(
         assert wait_until(lambda: not lan.host.status()["active"])
     else:
         if finish == "resume":
-            phone.audio(speech(5212, 640))
-        phone.audio(silence(544))
+            ready.clear()
+            phone.audio(np.concatenate([speech(5212, 640), silence(224)]))
+            assert ready.wait(2)
+            phone.send("ping")
+            phone.until("pong")
+            assert beams == [1, 1] and not lan.actions
+            assert not any(m["type"] in {"heard", "confirm", "result", "say"} for m in phone.items)
+        phone.audio(silence(320))
         assert phone.until("heard")["text"] == "Который час?"
         assert phone.until("result")["ok"]
         assert phone.until("listening")["live"]

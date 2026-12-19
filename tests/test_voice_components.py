@@ -84,10 +84,10 @@ def test_preview_matches_final_audio_and_ends_only_after_the_full_pause() -> Non
     for i, block in enumerate(samples):
         event = seg.feed(block, 0.9 if 5 <= i < 25 else 0)
         if seg.tail_ready:
-            previews.append((i, seg.current_audio()))
+            previews.append((i, seg.recognition_audio()))
         assert (event is SegmentEvent.END) == (i == len(samples) - 1)
-    assert len(previews) == 1 and previews[0][0] == 30
-    assert np.array_equal(previews[0][1], seg.segment_audio)
+    assert [i for i, _ in previews] == list(range(30, 38))
+    assert all(np.array_equal(audio, seg.segment_audio) for _, audio in previews)
     assert seg.pause_ms == 448 and seg.speech_span_ms == 640
 
 

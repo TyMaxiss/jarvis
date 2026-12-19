@@ -490,6 +490,9 @@ class VoiceLoop:
             self._playback_text = (
                 playing.text if playing is not None else getattr(self._speech, "playing_text", "")
             )
+        if not working and self.state is VoiceState.CAPTURING and self._segmenter.in_speech:
+            # Whisper может работать, пока Vosk проверяет «стоп» и обновляет слова на экране.
+            self._recognize_ahead()
         if self._stop_spotter is not None:
             heard = self._spot(self._stop_spotter, block, event)
             if heard is not None and self.is_stop(heard):
@@ -501,8 +504,6 @@ class VoiceLoop:
         if self._segmenter.in_speech:
             if self.state is VoiceState.CAPTURING:
                 self._dictate(block)
-                if not working and self._segmenter.tail_ready and self._draft is None:
-                    self._recognize_ahead()
             elif self._segmenter.speech_ms >= self._segmenter.settings.min_speech_ms:
                 # Один шумовой всплеск не прерывает ответ. Сохраняем и первые ~200 мс речи.
                 if working and self._on_barge is not None:
@@ -812,10 +813,17 @@ class VoiceLoop:
 
     def _recognize_ahead(self) -> None:
         """В Live до конца паузы можно распознать звук, но ещё нельзя действовать."""
-        start = getattr(self._stt, "transcribe_ahead", None)
-        if start is None or self._stop_requested.is_set():
+        if not self._segmenter.tail_ready:
+            self._drop_draft()  # речь продолжилась, прежняя запись уже неполна
             return
-        audio = self._segmenter.current_audio()
+        if self._draft is not None or self._stop_requested.is_set():
+            return
+        start = getattr(self._stt, "transcribe_ahead", None)
+        if start is None:
+            return
+        # Занятый Whisper не ставит работу в очередь. Следующий блок этой же паузы
+        # даст ещё одну попытку с тем же концом записи.
+        audio = self._segmenter.recognition_audio()
         future = start(audio, beam_size=self._settings.live_beam_size)
         if future is not None:
             self._draft = (audio, future)

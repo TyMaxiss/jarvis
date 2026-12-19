@@ -134,12 +134,17 @@ class SpeechSegmenter:
 
     @property
     def tail_ready(self) -> bool:
-        """Первый блок, когда звук для распознавания уже полон, если речь не продолжится."""
-        return self._silence_blocks == _TAIL_BLOCKS and self.speech_ms >= self.settings.min_speech_ms
+        """До возобновления речи запись для Whisper уже не меняется."""
+        return self._silence_blocks >= _TAIL_BLOCKS and self.speech_ms >= self.settings.min_speech_ms
 
     def current_audio(self) -> np.ndarray:
         """Звук текущей (ещё не законченной) фразы."""
         return np.concatenate(self._buffer) if self._buffer else np.zeros(0, dtype=np.int16)
+
+    def recognition_audio(self) -> np.ndarray:
+        """Для раннего и окончательного распознавания оставляем одинаковый конец записи."""
+        trim = self._silence_blocks - _TAIL_BLOCKS
+        return np.concatenate(self._buffer[:-trim]) if trim > 0 else self.current_audio()
 
     def feed(self, block: np.ndarray, probability: float) -> SegmentEvent:
         """Учитывает очередной блок и его вероятность речи."""
@@ -173,9 +178,7 @@ class SpeechSegmenter:
         speech_ms = self.speech_ms
         span_ms = (len(self._buffer) - self._start_block - self._silence_blocks) * BLOCK_MS
         pause_ms = self._silence_blocks * BLOCK_MS
-        trim = max(0, self._silence_blocks - _TAIL_BLOCKS)
-        blocks = self._buffer[:-trim] if trim else self._buffer
-        audio = np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.int16)
+        audio = self.recognition_audio()
         self.reset()
         if speech_ms < self.settings.min_speech_ms:
             return SegmentEvent.DISCARD

@@ -797,6 +797,57 @@ def test_live_two_turns_with_barge_in(reference_piper: PiperTTS, vosk_model: obj
     assert len(heard) == 2 and speaker.stops and loop.live
 
 
+def test_live_whisper_with_a_spoken_clarification(
+    reference_piper: PiperTTS, stt: WhisperSTT, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Whisper успел распознать начало, потом услышал уточнение. В работу идёт вся фраза."""
+    from tests.voice_fakes import blocks
+
+    handled: list[str] = []
+    loop = VoiceLoop(
+        source=ArraySource(gap(0)),
+        vad=SileroVAD(),
+        segmenter=SpeechSegmenter(),
+        spotter=None,
+        stt=stt,
+        handle_text=lambda text, conf: handled.append(text),
+        speech=FakeSpeech(),
+        normalizer=NORMALIZER,
+        settings=VoiceSettings(followup_seconds=0, live_beam_size=CONFIG.stt.live_beam_size),
+    )
+    loop.start_live()
+    loop.handle_events()
+    for frame in blocks(np.concatenate([gap(0.55), say(reference_piper, "Громкость."), gap(1)])):
+        loop.feed(frame)
+        if loop._draft is not None:
+            break
+    first = loop._draft
+    assert first is not None
+    # На CPU раннее распознавание дольше паузы. Пока оно идёт, часы записи стоят.
+    first[1].result(timeout=40)
+    assert not handled
+
+    extra = say(reference_piper, "На сорок процентов.")
+    extra = extra[np.flatnonzero(np.abs(extra) > 100)[0] :]  # пауза уже есть перед уточнением
+    updated = None
+    for frame in blocks(np.concatenate([extra, gap(1)])):
+        loop.feed(frame)
+        if handled:
+            break
+        if loop._draft is not None and loop._draft is not first:
+            updated = loop._draft
+    assert updated is not None and len(updated[0]) > len(first[0])
+    np.testing.assert_array_equal(updated[0], loop._live_segmenter.segment_audio)
+    assert handled == [updated[1].result().text]
+    reference = stt.transcribe(updated[0], beam_size=CONFIG.stt.live_beam_size)
+    assert reference.text == handled[0]
+    if os.environ.get("GITHUB_ACTIONS"):
+        with capfd.disabled():
+            print(
+                f"\n::notice title=Live / Уточнение::С полной записью совпало «{reference.text}».", flush=True
+            )
+
+
 @pytest.mark.parametrize("mode", ["once", "live"])
 def test_android_audio_on_pc(
     tmp_path: Path,
