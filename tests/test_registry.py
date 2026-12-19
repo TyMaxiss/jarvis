@@ -61,6 +61,17 @@ def test_schema_is_generated_from_signature(reg: ActionRegistry) -> None:
     }
 
 
+def test_repeated_turns_reuse_schema_but_never_share_edits(
+    reg: ActionRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    action = reg.get("volume_set")
+    first = action.parameters_schema()
+    first["properties"]["percent"]["minimum"] = -100
+    monkeypatch.setattr(action.params, "model_json_schema", lambda: pytest.fail("Повторная сборка схемы"))
+    assert action.tool_schema()["function"]["parameters"]["properties"]["percent"]["minimum"] == 0
+    assert all(t["function"]["name"] != "volume_set" for t in reg.tools(exclude=["volume_set"]))
+
+
 def test_literal_becomes_enum_and_optional_is_simplified(reg: ActionRegistry) -> None:
     media = reg.get("media").tool_schema()["function"]["parameters"]
     assert media["properties"]["action"]["enum"] == ["play_pause", "next"]

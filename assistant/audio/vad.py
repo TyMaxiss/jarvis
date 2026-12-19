@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 
 _CONTEXT = 64
 _STATE_SHAPE = (1, 1, 128)
+# После последнего слова Whisper получает только первые ~200 мс тишины.
+_TAIL_BLOCKS = 200 // BLOCK_MS
 
 
 def default_model_path() -> Path:
@@ -107,6 +109,7 @@ class SpeechSegmenter:
         )
         self.segment_audio: np.ndarray = np.zeros(0, dtype=np.int16)
         self.speech_span_ms = 0  # от начала речи до последнего речевого блока, с паузами внутри
+        self.pause_ms = 0  # фактическая пауза в конце готовой фразы, с точностью до блока
         self.truncated = False
         self.reset()
 
@@ -128,6 +131,11 @@ class SpeechSegmenter:
     def speech_ms(self) -> int:
         """Длительность речевых блоков текущей фразы без пауз."""
         return self._speech_blocks * BLOCK_MS
+
+    @property
+    def tail_ready(self) -> bool:
+        """Первый блок, когда звук для распознавания уже полон, если речь не продолжится."""
+        return self._silence_blocks == _TAIL_BLOCKS and self.speech_ms >= self.settings.min_speech_ms
 
     def current_audio(self) -> np.ndarray:
         """Звук текущей (ещё не законченной) фразы."""
@@ -164,14 +172,15 @@ class SpeechSegmenter:
         """Завершает фразу: короткий всплеск — шум, иначе — готовая фраза."""
         speech_ms = self.speech_ms
         span_ms = (len(self._buffer) - self._start_block - self._silence_blocks) * BLOCK_MS
-        # Хвост тишины не нужен распознавателю — оставляем ~200 мс.
-        keep_tail = max(0, self._silence_blocks - 200 // BLOCK_MS)
-        blocks = self._buffer[: len(self._buffer) - keep_tail] if keep_tail else self._buffer
+        pause_ms = self._silence_blocks * BLOCK_MS
+        trim = max(0, self._silence_blocks - _TAIL_BLOCKS)
+        blocks = self._buffer[:-trim] if trim else self._buffer
         audio = np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.int16)
         self.reset()
         if speech_ms < self.settings.min_speech_ms:
             return SegmentEvent.DISCARD
         self.segment_audio = audio
         self.speech_span_ms = span_ms
+        self.pause_ms = pause_ms
         self.truncated = truncated
         return SegmentEvent.END

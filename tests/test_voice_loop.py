@@ -478,7 +478,7 @@ def test_status_events() -> None:
     assert kinds.index("recognizing") < kinds.index("recognized") < kinds.index("latency")
     assert kinds.index("latency") < kinds.index("listening")
     latency = dict(h.status.events)["latency"]
-    assert "мс от конца речи: пауза 500 + распознавание" in latency  # min_silence_ms в Harness — 500
+    assert "мс от конца речи: пауза 512 + ожидание текста" in latency  # 500 мс → 16 блоков по 32
     assert h.status.results == ["Открой ютуб."]
 
 
@@ -904,7 +904,7 @@ def test_live_start_by_name_end_by_voice_and_ordinary_mode_returns(start: str, e
     assert h.handled == ["Сделай громче.", "Открой ютуб."]
     assert h.stopped.is_set() and not h.loop.live
     pauses = [detail for kind, detail in h.status.events if kind == "latency"]
-    assert "пауза 420" in pauses[0] and "пауза 500" in pauses[1]
+    assert "пауза 448" in pauses[0] and "пауза 512" in pauses[1]
     assert h.stt.beams == [None, 1, 1, None]
 
 

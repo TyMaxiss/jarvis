@@ -201,6 +201,7 @@ class PhoneSession:
             confirmer=self._confirmation,
             on_stop=self._cancel,
             on_barge=self._cancel,
+            on_live_start=self._pipeline.begin_live,
         )
         self._loop.start()
 

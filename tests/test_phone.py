@@ -114,7 +114,10 @@ class Client:
         raise AssertionError(self.items)
 
     def say(self, value: int, turn: int = 1) -> None:
-        for block in blocks(np.concatenate([speech(value, 736), silence(850)])):
+        self.audio(np.concatenate([speech(value, 736), silence(850)]), turn)
+
+    def audio(self, samples: np.ndarray, turn: int = 1) -> None:
+        for block in blocks(samples):
             self.sock.sendall(struct.pack("!IBI", 1029, 1, turn) + block.tobytes())
 
     def close(self) -> None:
@@ -140,12 +143,12 @@ def lan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNames
         }
     )
     cfg = AppConfig()
-    model = SimpleNamespace(agent=None)
+    model = SimpleNamespace(agent=None, stt=stt)
     gate = Access()
     host = PhoneServer(
         gate,
         lambda send: PhoneSession(
-            send, lambda: cfg, pc, RoutedSpeaker(speaker), lambda out: model.agent, stt, vad=FakeVAD()
+            send, lambda: cfg, pc, RoutedSpeaker(speaker), lambda out: model.agent, model.stt, vad=FakeVAD()
         ),
         port=0,
     )
@@ -639,6 +642,49 @@ def test_protocol_rejects_bad_frames_and_direct_commands(lan: SimpleNamespace, p
     with pytest.raises((EOFError, ConnectionError)):
         phone.until("result")
     assert not lan.actions
+
+
+@pytest.mark.parametrize("finish", ["end", "resume", "stop", "disconnect"])
+def test_live_phone_waits_for_confirmed_end_even_if_whisper_is_ready(
+    lan: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish: str
+) -> None:
+    from assistant.stt.whisper_stt import Transcript, WhisperSTT
+
+    ready = threading.Event()
+    beams = []
+
+    def decode(audio: np.ndarray, beam_size: int) -> Transcript:
+        beams.append(beam_size)
+        ready.set()
+        return Transcript("Который час?" if finish == "end" or 5212 in audio else "Выключи компьютер", 1)
+
+    lan.model.stt = WhisperSTT(lan.config.stt, tmp_path)
+    monkeypatch.setattr(lan.model.stt, "_transcribe", decode)
+    phone = lan.paired()
+    phone.send("listen", mode="live")
+    assert phone.until("listening")["live"]
+    phone.audio(np.concatenate([speech(5214, 640), silence(224)]))
+    assert ready.wait(2)
+    phone.send("ping")
+    phone.until("pong")
+    assert beams == [1] and not lan.actions
+    assert not any(m["type"] in {"heard", "confirm", "result", "say"} for m in phone.items)
+    if finish == "stop":
+        phone.send("stop")
+        phone.until("idle")
+    elif finish == "disconnect":
+        phone.close()
+        assert wait_until(lambda: not lan.host.status()["active"])
+    else:
+        if finish == "resume":
+            phone.audio(speech(5212, 640))
+        phone.audio(silence(544))
+        assert phone.until("heard")["text"] == "Который час?"
+        assert phone.until("result")["ok"]
+        assert phone.until("listening")["live"]
+    assert beams == ([1, 1] if finish == "resume" else [1])
+    assert lan.actions == (["time"] if finish in ("resume", "end") else [])
+    assert not any(m["type"] == "confirm" for m in phone.items)
 
 
 def test_live_screen_can_be_toggled_without_losing_the_phone_conversation(

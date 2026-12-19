@@ -31,7 +31,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from assistant.audio.capture import ArraySource, resample, to_int16
+from assistant.audio.capture import BLOCK_MS, ArraySource, resample, to_int16
 from assistant.audio.vad import SegmentEvent, SileroVAD, SpeechSegmenter
 from assistant.audio.wakeword import (
     Dictation,
@@ -45,7 +45,7 @@ from assistant.config import AppConfig
 from assistant.nlu.matcher import Matcher
 from assistant.nlu.normalize import Normalizer
 from assistant.safety.confirm import NO_PHRASES, YES_PHRASES, VoiceConfirmer
-from assistant.stt.whisper_stt import WhisperSTT
+from assistant.stt.whisper_stt import Transcript, WhisperSTT
 from assistant.tts.piper_tts import PiperTTS
 from assistant.voice import (
     STOP_PHRASES,
@@ -797,7 +797,15 @@ def test_live_two_turns_with_barge_in(reference_piper: PiperTTS, vosk_model: obj
     assert len(heard) == 2 and speaker.stops and loop.live
 
 
-def test_android_audio_on_pc(tmp_path: Path, reference_piper: PiperTTS, stt: WhisperSTT) -> None:
+@pytest.mark.parametrize("mode", ["once", "live"])
+def test_android_audio_on_pc(
+    tmp_path: Path,
+    reference_piper: PiperTTS,
+    stt: WhisperSTT,
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
     """Реальный PCM с телефона через VAD, общий Whisper и локальную команду, без микрофона ПК."""
     from assistant.phone.session import PhoneSession
     from assistant.tts.base import RoutedSpeaker
@@ -808,15 +816,53 @@ def test_android_audio_on_pc(tmp_path: Path, reference_piper: PiperTTS, stt: Whi
     pc, speaker, actions = build(tmp_path)
     messages: list[dict[str, Any]] = []
     audio = np.concatenate([gap(0.55), say(reference_piper, "Который час?"), gap(1.2)])
-    phone = PhoneSession(messages.append, lambda: CONFIG, pc, RoutedSpeaker(speaker), lambda _: None, stt)
+    timestamps: dict[str, float] = {}
+    recordings = []
+    decode = stt._transcribe
+
+    def timed(audio: np.ndarray, beam_size: int | None) -> Transcript:
+        recordings.append(audio)
+        timestamps["start"] = time.perf_counter()
+        transcript = decode(audio, beam_size)
+        timestamps["end"] = time.perf_counter()
+        return transcript
+
+    def send(message: dict[str, Any]) -> None:
+        timestamps[message["type"]] = time.perf_counter()
+        messages.append(message)
+
+    monkeypatch.setattr(stt, "_transcribe", timed)
+    phone = PhoneSession(send, lambda: CONFIG, pc, RoutedSpeaker(speaker), lambda _: None, stt)
     try:
-        phone.control({"type": "listen", "mode": "once", "id": 1})
+        phone.control({"type": "listen", "mode": mode, "id": 1})
         assert wait_until(lambda: any(m["type"] == "listening" for m in messages))
-        for frame in blocks(audio):
+        begin = time.perf_counter()
+        for index, frame in enumerate(blocks(audio)):
+            if mode == "live":
+                # Блоки приходят с микрофона постепенно. При мгновенной подаче записи
+                # пауза прошла бы за миллисекунды и измерить выигрыш было бы нельзя.
+                time.sleep(max(0, begin + index * BLOCK_MS / 1000 - time.perf_counter()))
             phone.audio(1, frame.astype("<i2", copy=False).tobytes())
-        assert wait_until(lambda: any(m["type"] == "idle" for m in messages), timeout=40), messages
+        last = "idle" if mode == "once" else "result"
+        assert wait_until(lambda: last in timestamps, timeout=40), messages
         assert any(m["type"] == "heard" and m["text"] for m in messages)
         assert any(m["type"] == "say" and m["text"] == "Сейчас 12:00" for m in messages), messages
         assert actions == ["time"] and not speaker.said
+        if mode == "live":
+            segment = phone._loop._live_segmenter
+            assert len(recordings) == 1 and np.array_equal(recordings[0], segment.segment_audio)
+            assert timestamps["processing"] >= timestamps["recognizing"]
+            duration = (timestamps["end"] - timestamps["start"]) * 1000
+            overlap = max(0, (min(timestamps["end"], timestamps["recognizing"]) - timestamps["start"]) * 1000)
+            latency = segment.pause_ms + (timestamps["processing"] - timestamps["recognizing"]) * 1000
+            report = (
+                f"Whisper {stt.model_name} ({stt.device}) {duration:.0f} мс, "
+                f"из них в паузе {overlap:.0f} мс. "
+                f"От конца речи до обработки команды {latency:.0f} мс."
+            )
+            log.warning("Live: %s", report)
+            if os.environ.get("GITHUB_ACTIONS"):
+                with capfd.disabled():
+                    print(f"\n::notice title=Live / Whisper::{report}", flush=True)
     finally:
         phone.close()

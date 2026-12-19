@@ -77,6 +77,28 @@ def test_short_noise_is_discarded() -> None:
     assert SegmentEvent.DISCARD in events and SegmentEvent.END not in events
 
 
+def test_preview_matches_final_audio_and_ends_only_after_the_full_pause() -> None:
+    seg = SpeechSegmenter(SegmenterSettings(min_silence_ms=420))
+    samples = np.random.default_rng(42).integers(-8000, 8000, size=(39, BLOCK_SIZE), dtype=np.int16)
+    previews = []
+    for i, block in enumerate(samples):
+        event = seg.feed(block, 0.9 if 5 <= i < 25 else 0)
+        if seg.tail_ready:
+            previews.append((i, seg.current_audio()))
+        assert (event is SegmentEvent.END) == (i == len(samples) - 1)
+    assert len(previews) == 1 and previews[0][0] == 30
+    assert np.array_equal(previews[0][1], seg.segment_audio)
+    assert seg.pause_ms == 448 and seg.speech_span_ms == 640
+
+
+def test_noise_and_a_short_pause_never_prepare_an_incomplete_recording() -> None:
+    seg = SpeechSegmenter(SegmenterSettings(min_silence_ms=420))
+    block = np.zeros(BLOCK_SIZE, np.int16)
+    for probability in [0.9] * 4 + [0.0] * 15 + [0.9] * 12 + [0.0] * 5 + [0.4]:
+        seg.feed(block, probability)
+        assert not seg.tail_ready
+
+
 def test_hysteresis_keeps_phrase_going() -> None:
     seg = SpeechSegmenter(SegmenterSettings(min_silence_ms=320))
     events = feed_probs(seg, [0.9] * 10 + [0.4] * 30 + [0.0] * 12)

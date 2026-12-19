@@ -20,6 +20,7 @@ from assistant.actions.registry import ArgsError, UnknownActionError
 from assistant.actions.winapi import WindowInfo
 from assistant.commands.loader import Command, render_reply, substitute
 from assistant.llm.agent import Agent, AgentResult, AgentStatus, AgentStep
+from assistant.llm.client import preload_sdk
 from assistant.nlu.matcher import MatchedCommand, Matcher, MatchResult
 from assistant.nlu.stop import is_stop_phrase
 from assistant.safety.confirm import Confirmer
@@ -186,6 +187,14 @@ class Pipeline:
         """Забывает разговор с нейросетью."""
         if self._agent is not None:
             self._agent.forget()
+
+    def begin_live(self) -> None:
+        """Новый диалог с ПК или телефона, без обращения к модели до первой просьбы."""
+        agent = self._agent
+        if agent is not None:
+            agent.forget()
+            if not self._executor.dry_run:
+                preload_sdk(agent.settings)
 
     def handle_text(
         self,

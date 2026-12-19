@@ -149,7 +149,9 @@ def test_confirmation_declined(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("live", [True, False])
-def test_only_phrases_routed_to_model_get_screen(tmp_path: Path, live: bool) -> None:
+def test_only_phrases_routed_to_model_get_screen(
+    tmp_path: Path, live: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tests.llm_fakes import text_reply
     from tests.test_agent import Frames, World
 
@@ -157,9 +159,15 @@ def test_only_phrases_routed_to_model_get_screen(tmp_path: Path, live: bool) -> 
     world = World(tmp_path, [text_reply("Да.")], snapshot=frames)
     pipeline, _, actions = build(tmp_path)
     pipeline.set_agent(world.agent)
+    loaded = []
+    monkeypatch.setattr("assistant.pipeline.preload_sdk", loaded.append)
+    if live:
+        pipeline.begin_live()
     pipeline.handle_text("Джарвис", live=live)
     pipeline.handle_text("Джарвис, громкость на сорок", live=live)
     assert not frames.modes and actions == ["volume:40"]
+    assert loaded == ([world.settings] if live else [])
+    assert not world.fake.requests and world.agent._client is None
     pipeline.handle_text("Расскажи сказку", live=live)
     assert frames.modes == [False]
     assert "Заголовок" not in world.journal_path.read_text(encoding="utf-8")

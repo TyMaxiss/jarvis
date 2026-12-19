@@ -36,6 +36,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future, wait
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Protocol
@@ -255,6 +256,7 @@ class VoiceLoop:
         self._on_live_start = on_live_start
         self._spotter = spotter
         self._stt = stt
+        self._draft: tuple[np.ndarray, Future[Transcript]] | None = None
         self._handle_text = handle_text
         self._speech = speech
         self._normalizer = normalizer
@@ -499,6 +501,8 @@ class VoiceLoop:
         if self._segmenter.in_speech:
             if self.state is VoiceState.CAPTURING:
                 self._dictate(block)
+                if not working and self._segmenter.tail_ready and self._draft is None:
+                    self._recognize_ahead()
             elif self._segmenter.speech_ms >= self._segmenter.settings.min_speech_ms:
                 # Один шумовой всплеск не прерывает ответ. Сохраняем и первые ~200 мс речи.
                 if working and self._on_barge is not None:
@@ -713,6 +717,7 @@ class VoiceLoop:
             self._status.voice_status(kind, detail)
 
     def _reset_audio_state(self) -> None:
+        self._drop_draft()
         self._vad.reset()
         self._segmenter.reset()
         self._heard = SpotResult()
@@ -779,6 +784,7 @@ class VoiceLoop:
                 self._source.flush()
                 self._listen(chime=True)
             elif event == "hold_start" and self.state is not VoiceState.PROCESSING:
+                self._drop_draft()
                 self._source.flush()
                 self._hold_buffer = []
                 if self._dictation is not None:
@@ -804,6 +810,45 @@ class VoiceLoop:
 
     # --- Обработка фразы ------------------------------------------------------------
 
+    def _recognize_ahead(self) -> None:
+        """В Live до конца паузы можно распознать звук, но ещё нельзя действовать."""
+        start = getattr(self._stt, "transcribe_ahead", None)
+        if start is None or self._stop_requested.is_set():
+            return
+        audio = self._segmenter.current_audio()
+        future = start(audio, beam_size=self._settings.live_beam_size)
+        if future is not None:
+            self._draft = (audio, future)
+
+    def _drop_draft(self) -> None:
+        if self._draft is not None:
+            self._draft[1].cancel()
+            self._draft = None
+
+    def _transcribe(self, audio: np.ndarray, origin: str) -> Transcript:
+        if not self._live:
+            return self._stt.transcribe(audio)
+        draft, self._draft = self._draft, None
+        if draft is not None:
+            samples, future = draft
+            # Даже тихое продолжение между словами меняет итоговую запись. Черновик
+            # для другой записи не должен попасть ни в команды, ни в историю, ни в модель.
+            if origin == "listen" and np.array_equal(samples, audio):
+                while not future.done():
+                    if self._stop_requested.is_set() or self._stopped.is_set():
+                        future.cancel()
+                        return Transcript("", 0)
+                    wait([future], timeout=0.05)
+                try:
+                    return future.result()
+                except Exception:
+                    log.debug("Не удалось распознать в паузе, повторяю по полной записи", exc_info=True)
+            else:
+                future.cancel()
+        if self._stop_requested.is_set() or self._stopped.is_set():
+            return Transcript("", 0)
+        return self._stt.transcribe(audio, beam_size=self._settings.live_beam_size)
+
     def _process(self, audio: np.ndarray, origin: str) -> None:
         """Распознаёт фразу, выполняет её и решает, что слушать дальше.
 
@@ -818,15 +863,16 @@ class VoiceLoop:
         if len(audio) < BLOCK_SIZE * 4:  # меньше ~130 мс — не фраза
             self._enter_idle()
             return
-        pause_ms = 0 if origin == "hold" else self._segmenter.settings.min_silence_ms
-        if self._live:
-            transcript = self._stt.transcribe(audio, beam_size=self._settings.live_beam_size)
-        else:
-            transcript = self._stt.transcribe(audio)
+        pause_ms = 0 if origin == "hold" else self._segmenter.pause_ms
+        # Часть работы Whisper могла пройти во время паузы. Учитываем её только один раз.
+        started = time.perf_counter()
+        transcript = self._transcribe(audio, origin)
+        wait_ms = (time.perf_counter() - started) * 1000
         log.info(
-            "Конец речи → текст: %.0f мс (пауза %d мс + распознавание %.0f мс, звук %.1f с): «%s»",
-            pause_ms + transcript.duration_ms, pause_ms, transcript.duration_ms, len(audio) / 16_000,
-            transcript.text,
+            "Конец речи → текст: %.0f мс (пауза %d мс + ожидание текста %.0f мс, Whisper %.0f мс, "
+            "звук %.1f с): «%s»",
+            pause_ms + wait_ms, pause_ms, wait_ms, transcript.duration_ms,
+            len(audio) / SAMPLE_RATE, transcript.text,
         )  # fmt: skip
         if self._stop_requested.is_set():
             # Пока фраза распознавалась, нажали «Стоп» или Ctrl+Alt+Q — её не выполняем.
@@ -871,12 +917,12 @@ class VoiceLoop:
         started = time.perf_counter()
         result, stopped = self._run_task(text)
         action_ms = (time.perf_counter() - started) * 1000
-        total_ms = pause_ms + transcript.duration_ms + action_ms
+        total_ms = pause_ms + wait_ms + action_ms
         log.info("Текст → результат: %.0f мс; конец речи → результат: %.0f мс", action_ms, total_ms)
         self._report(
             "latency",
-            f"{total_ms:.0f} мс от конца речи: пауза {pause_ms} + распознавание "
-            f"{transcript.duration_ms:.0f} + выполнение {action_ms:.0f}",
+            f"{total_ms:.0f} мс от конца речи: пауза {pause_ms} + ожидание текста "
+            f"{wait_ms:.0f} + выполнение {action_ms:.0f}",
         )
         if self._status is not None and result is not None:
             self._status.voice_result(result)

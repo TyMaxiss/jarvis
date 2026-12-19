@@ -442,7 +442,7 @@ def start_voice(
             stt=stt,
             handle_text=dispatch,
             on_barge=barge_in,
-            on_live_start=pipeline.forget,
+            on_live_start=pipeline.begin_live,
             speech=speech or SilentSpeech(),
             normalizer=normalizer,
             wake_names=config.wake_words,

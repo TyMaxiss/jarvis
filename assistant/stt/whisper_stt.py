@@ -16,6 +16,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable
+from concurrent.futures import Future
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
@@ -580,6 +581,34 @@ class WhisperSTT:
         # Микрофон ПК и телефон используют одну и ту же модель. Выгружать её во время запроса нельзя.
         with self._inference_lock:
             return self._transcribe(audio, beam_size)
+
+    def transcribe_ahead(self, audio: np.ndarray, beam_size: int) -> Future[Transcript] | None:
+        """Начать распознавание в паузе Live, только если общий для ПК и телефона Whisper свободен.
+
+        Черновики не ставим в очередь. Поток работает только со своей копией звука,
+        не обращается к микрофону и не выполняет распознанный текст.
+        """
+        future: Future[Transcript] = Future()
+
+        def recognize() -> None:
+            try:
+                if future.set_running_or_notify_cancel():
+                    future.set_result(self._transcribe(audio, beam_size))
+            except BaseException as exc:
+                future.set_exception(exc)
+            finally:
+                self._inference_lock.release()
+
+        worker = threading.Thread(target=recognize, name="whisper-live", daemon=True)
+        if not self._inference_lock.acquire(blocking=False):
+            return None
+        try:
+            worker.start()
+        except RuntimeError:
+            self._inference_lock.release()
+            log.debug("Не удалось запустить распознавание в паузе", exc_info=True)
+            return None
+        return future
 
     def _transcribe(self, audio: np.ndarray, beam_size: int | None) -> Transcript:
         if self._model is None:

@@ -15,10 +15,12 @@ provider: anthropic — Claude через официальный SDK anthropic (
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import queue
 import re
+import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Sequence
@@ -114,6 +116,28 @@ class ChatClient(Protocol):
     ) -> LlmReply: ...
 
     def list_models(self) -> list[str]: ...
+
+
+def preload_sdk(settings: LlmConfig) -> None:
+    """Загрузить библиотеку, пока человек говорит первую фразу Live. Без клиента и сети."""
+    if not settings.enabled:
+        return
+    profile = settings.active
+    module = "anthropic" if profile.provider == "anthropic" else "openai"
+    if module in sys.modules or (profile.api_key_env and not os.getenv(profile.api_key_env, "").strip()):
+        return
+
+    def load() -> None:
+        try:
+            importlib.import_module(module)
+        except Exception:
+            # При реальном запросе сработает обычный импорт и обработка ошибок.
+            log.debug("Не удалось заранее загрузить %s", module, exc_info=True)
+
+    try:
+        threading.Thread(target=load, name="live-sdk", daemon=True).start()
+    except RuntimeError:
+        log.debug("Не удалось запустить фоновую загрузку %s", module, exc_info=True)
 
 
 def create_client(settings: LlmConfig, api_key: str | None = None) -> ChatClient:

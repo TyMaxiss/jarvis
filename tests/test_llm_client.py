@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import openai
 import pytest
 
 from assistant.config import LlmConfig
+from assistant.llm import client as module
 from assistant.llm.client import IMAGE_NOTE, LlmCancelled, LlmClient, LlmError, public_messages
 from tests.conftest import wait_until
 from tests.llm_fakes import (
@@ -36,6 +38,33 @@ def make(
     fake = FakeOpenAI(responses)
     settings = LlmConfig.model_validate({"profile": profile, **overrides})
     return LlmClient(settings, factory=factory_for(fake)), fake
+
+
+@pytest.mark.parametrize(
+    ("name", "sdk"), [("openai", "openai"), ("deepseek", "openai"), ("anthropic", "anthropic")]
+)
+def test_prepare_live_imports_only_the_sdk_off_the_voice_thread(
+    name: str, sdk: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imported = []
+    monkeypatch.setattr(module, "sys", SimpleNamespace(modules={}))
+    monkeypatch.setattr(
+        module,
+        "importlib",
+        SimpleNamespace(import_module=lambda name: imported.append((name, threading.current_thread()))),
+    )
+    settings = LlmConfig(profile=name)
+    key = settings.active.api_key_env
+    monkeypatch.delenv(key, raising=False)
+    module.preload_sdk(settings)
+    monkeypatch.setenv(key, "test")
+    module.preload_sdk(settings.model_copy(update={"enabled": False}))
+    module.preload_sdk(settings)
+    assert wait_until(lambda: bool(imported))
+    module.sys.modules[sdk] = object()
+    module.preload_sdk(settings)
+    assert len(imported) == 1 and imported[0][0] == sdk
+    assert imported[0][1] is not threading.current_thread()
 
 
 def test_deepseek_profile_request() -> None:

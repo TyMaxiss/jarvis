@@ -14,8 +14,10 @@ from __future__ import annotations
 import inspect
 import typing
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cached_property
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
@@ -158,9 +160,14 @@ class Action:
         kwargs = {field: getattr(args, field) for field in type(args).model_fields}
         return str(self.func(**kwargs))
 
-    def parameters_schema(self) -> dict[str, Any]:
-        """JSON-схема параметров без лишнего (для нейросети и для формы шага в редакторе)."""
+    @cached_property
+    def _schema(self) -> dict[str, Any]:
+        """У неизменного действия одна схема. Строим её при первом обращении."""
         return _clean_schema(self.params.model_json_schema())
+
+    def parameters_schema(self) -> dict[str, Any]:
+        """Каждый запрос и редактор получают свою копию схемы параметров."""
+        return deepcopy(self._schema)
 
     def tool_schema(self) -> dict[str, Any]:
         """Описание действия в формате tools для OpenAI-совместимого API."""
