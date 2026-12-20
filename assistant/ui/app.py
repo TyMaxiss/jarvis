@@ -8,6 +8,7 @@ webview.start() занимает главный поток до закрытия
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -240,6 +241,13 @@ class UiApp:
         if self._command_keys is not None:
             self._command_keys.close()
         self._command_keys = HotkeyManager(controller.hotkeys_paused)
+        if sys.platform == "win32":
+            try:
+                self._command_keys.add_double_escape(
+                    controller.pipeline.live.active_request, controller.pipeline.stop
+                )
+            except (HotkeyError, ImportError, ValueError, OSError) as exc:
+                log.warning("Двойное нажатие Esc недоступно: %s", exc)
         for command in controller.commands.commands:
             if not command.hotkey:
                 continue

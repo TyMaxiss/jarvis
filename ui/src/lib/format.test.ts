@@ -11,6 +11,28 @@ describe('formatMs', () => {
 })
 
 describe('voiceLabel', () => {
+  it('различает подсказку, план и выполнение в Live', async () => {
+    const state = await createMockApi(() => {}).get_state()
+    state.voice.live = true
+    state.voice.state = 'processing'
+    state.live_task = { id: 'one', mode: 'guide', phase: 'guide', steps: ['Откройте блокнот'], index: 1, note: '' }
+    expect(voiceLabel(state)).toBe('Ваш ход')
+    state.live_task.phase = 'paused'
+    expect(voiceLabel(state)).toBe('Задача на паузе')
+    state.live_task.phase = 'running'
+    state.live_task.mode = 'plan'
+    expect(voiceLabel(state)).toBe('Составляю план…')
+    state.live_task.mode = 'act'
+    expect(voiceLabel(state)).toBe('Выполняю…')
+    state.voice.state = 'listening'
+    state.busy = true
+    state.live_task.mode = 'guide'
+    state.live_task.phase = 'guide'
+    expect(voiceLabel(state)).toBe('Ваш ход')
+    state.live_task.phase = 'done'
+    expect(voiceLabel(state)).toBe('Отвечаю, можно перебить')
+  })
+
   it('подписи состояний голоса', async () => {
     const state = await createMockApi(() => {}).get_state()
     expect(voiceLabel(state)).toBe('Жду «Джарвис»')

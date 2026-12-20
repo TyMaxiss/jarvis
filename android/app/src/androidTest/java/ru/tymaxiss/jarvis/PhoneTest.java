@@ -232,6 +232,53 @@ public class PhoneTest implements Link.Listener {
                     "voice command switches from one phrase to Live");
             app.onActivity(a -> a.findViewById(R.id.orb).performClick());
             waitFor(app, a -> a.findViewById(R.id.once).isEnabled(), "stop voice-activated Live");
+
+            // Check both non-acting modes over the same authenticated channel as real commands.
+            app.onActivity(a -> {
+                a.findViewById(R.id.sound).performClick();
+                assertTrue(a.findViewById(R.id.live_modes).isShown());
+                a.findViewById(R.id.mode_plan).performClick();
+                a.findViewById(R.id.orb).performClick();
+            });
+            waitFor(app, a -> a.findViewById(R.id.task_panel).isShown()
+                    && ((TextView) a.findViewById(R.id.task_detail)).getText().toString().contains("Выключить")
+                    && !a.findViewById(R.id.task_controls).isShown(), "preview without shutdown");
+            app.onActivity(a -> {
+                assertNull(dialog(a));
+                assertTrue(a.findViewById(R.id.mode_plan).isSelected());
+                assertFalse(a.findViewById(R.id.mode_act).isEnabled());
+                shot(a, a.getWindow().getDecorView(), "plan.png");
+                a.findViewById(R.id.orb).performClick();
+            });
+            waitFor(app, a -> a.findViewById(R.id.mode_guide).isEnabled(), "stop preview");
+            app.onActivity(a -> {
+                a.findViewById(R.id.mode_guide).performClick();
+                a.findViewById(R.id.orb).performClick();
+            });
+            waitFor(app, a -> a.findViewById(R.id.task_next).isShown()
+                    && ((TextView) a.findViewById(R.id.task_detail)).getText().toString().contains("40"),
+                    "guide without changing the volume");
+            app.onActivity(a -> {
+                assertEquals(a.getString(R.string.task_your_turn), ((TextView) a.findViewById(R.id.state)).getText());
+                shot(a, a.getWindow().getDecorView(), "guide.png");
+                a.findViewById(R.id.task_pause).performClick();
+            });
+            waitFor(app, a -> !a.findViewById(R.id.task_next).isShown()
+                    && a.getString(R.string.task_paused).contentEquals(((TextView) a.findViewById(R.id.state)).getText())
+                    && a.getString(R.string.task_resume).contentEquals(((TextView) a.findViewById(R.id.task_pause)).getText()),
+                    "pause current guide");
+            app.onActivity(a -> a.findViewById(R.id.task_pause).performClick());
+            waitFor(app, a -> a.findViewById(R.id.task_next).isShown(), "resume current guide");
+            app.onActivity(a -> a.findViewById(R.id.task_next).performClick());
+            waitFor(app, a -> !a.findViewById(R.id.task_panel).isShown()
+                    && a.getString(R.string.listen).contentEquals(((TextView) a.findViewById(R.id.state)).getText()),
+                    "guide finished and listening");
+            app.onActivity(a -> a.findViewById(R.id.orb).performClick());
+            waitFor(app, a -> a.findViewById(R.id.mode_act).isEnabled(), "stop guide");
+            app.onActivity(a -> {
+                a.findViewById(R.id.mode_act).performClick();
+                a.findViewById(R.id.sound).performClick();
+            });
             app.onActivity(a -> {
                 a.findViewById(R.id.once).performClick();
                 a.findViewById(R.id.live).performClick();

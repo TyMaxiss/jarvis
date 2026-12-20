@@ -528,6 +528,108 @@ def form() -> Iterator[Form]:
 class TestScreen:
     """describe_screen, click_ui_element и click_screen на окне с настоящими кнопками."""
 
+    def test_live_guide_ring_never_takes_focus_or_clicks(
+        self, form: Form, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        from assistant.actions.screen import Rect
+        from assistant.live.highlight import highlight
+        from assistant.live.task import LiveTask, Mode
+
+        api = winapi.api()
+        show = api.ShowWindow
+        hints: list[int] = []
+
+        def observe(hwnd: int, mode: int) -> int:
+            result = show(hwnd, mode)
+            if mode and winapi.window_class(hwnd).lower() == "static":
+                hints.append(hwnd)
+            return result
+
+        def wait(predicate: Callable[[], bool]) -> None:
+            deadline = time.monotonic() + 4
+            while not predicate() and time.monotonic() < deadline:
+                pump(0.03)
+            assert predicate()
+
+        monkeypatch.setattr(api, "ShowWindow", observe)
+        box = wintypes.RECT()
+        assert api.GetWindowRect(form.save, ctypes.byref(box))
+        rect = Rect(box.left, box.top, box.right, box.bottom)
+        task = LiveTask(Mode.GUIDE, "guide", threading.Event(), print, lambda: None)
+        task.present(["Нажмите «Сохранить»"])
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            highlight(winapi.window_info(form.hwnd), rect, task),
+        ):
+            step = pool.submit(task.step, 1)
+            try:
+                wait(lambda: bool(hints and api.IsWindowVisible(hints[0])))
+                assert api.GetForegroundWindow() == form.hwnd
+                assert not api.IsWindowEnabled(hints[0])
+                point = wintypes.POINT(*rect.center)
+                assert api.GetAncestor(api.WindowFromPoint(point), 2) == form.hwnd
+                assert task.control("pause")
+                wait(lambda: not api.IsWindowVisible(hints[0]))
+                assert task.control("resume")
+                wait(lambda: bool(api.IsWindowVisible(hints[0])))
+                assert task.control("next", index=1)
+                assert step.result(3)
+            finally:
+                task.control("stop")
+        wait(lambda: not user32.IsWindow(hints[0]))
+        assert not form.clicked and api.GetForegroundWindow() == form.hwnd
+
+    def test_live_plan_checks_native_buttons_and_focus(self, form: Form, registry: ActionRegistry) -> None:
+        import json
+        from unittest.mock import Mock
+
+        from assistant.actions.executor import ActionExecutor, StepStatus
+        from assistant.live.desktop import Frame
+        from assistant.live.runner import run_plan
+        from assistant.live.task import LiveTask, Mode
+        from assistant.safety.confirm import StaticConfirmer
+        from assistant.safety.policy import SafetyPolicy
+
+        screen = Screen(WindowsDesktop(skip_own=False))
+        frame = while_pumping(lambda: Frame.read(screen, vision=True))
+        assert frame.window.hwnd == form.hwnd and frame.jpeg and frame.shot
+        assert winapi.last_input_tick() is not None
+        index = {e.name: i for i, e in enumerate(frame.visible, 1)}
+        first = {
+            "kind": "click", "title": "Сохранить", "element": index["Сохранить"],
+            "label": "Сохранить", "expect": {"kind": "none"},
+        }
+        second = {
+            "kind": "click", "title": "Отметить", "element": index["Запомнить меня"],
+            "label": "Запомнить меня", "expect": {"kind": "screen_change"},
+        }
+        payload = json.dumps({"app": frame.window.process, "steps": [first, second]})
+        ask = StaticConfirmer(True)
+        executor = ActionExecutor(registry, SafetyPolicy(), ask, Mock())
+        task = LiveTask(Mode.ACT, "window", threading.Event(), print, lambda: None, input_tick=lambda: None)
+
+        def execute() -> Any:
+            return run_plan(payload, frame=frame, executor=executor, task=task,
+                            phrase="Проверь окно", confirmer=ask, time_left=lambda: 60)
+
+        result = while_pumping(execute)
+        pump(0.2)
+        assert result.status == StepStatus.DONE, result.text
+        assert form.clicked == [Form.SAVE, Form.REMEMBER] and form.checked()
+        assert task.index == 2 and not ask.questions
+
+        # Вторая программа в фокусе между запросом к модели и ответом. Не возвращать фокус
+        # автоматически, даже если окна теста принадлежат одному процессу.
+        other = Form()
+        try:
+            activate_or_skip(other.hwnd)
+            assert while_pumping(execute).status == StepStatus.FAILED
+            assert not other.clicked and len(form.clicked) == 2
+        finally:
+            other.close()
+
     def test_turn_context_uses_monitor_or_controls(self, form: Form) -> None:
         screen = Screen(WindowsDesktop(skip_own=False))
         caption, image = while_pumping(lambda: screen.snapshot(True))

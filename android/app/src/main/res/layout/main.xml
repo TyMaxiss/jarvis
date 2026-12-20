@@ -65,6 +65,7 @@
                     <Button android:id="@+id/once" style="@style/Button.Mode" android:text="@string/once" />
                     <Button android:id="@+id/live" style="@style/Button.Mode" android:text="@string/live" />
                 </LinearLayout>
+                <include layout="@layout/live_controls" />
                 <ru.tymaxiss.jarvis.OrbView android:id="@+id/orb" android:layout_width="230dp"
                     android:layout_height="230dp" android:layout_marginTop="12dp"
                     android:contentDescription="@string/start" android:focusable="true" android:clickable="true" />

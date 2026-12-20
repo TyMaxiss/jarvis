@@ -311,7 +311,7 @@ def test_interface_with_real_python(
     assert not results["phoneOnHome"] and not results["phoneInSettings"]
     assert results["go"] == "deepseek-v4.1-flash-fast"
     assert results["paid"] == "deepseek-v4.1-flash-ultra-fast"
-    assert results["live"] and not results["afterStop"]
+    assert results["live"] and not results["afterStop"] and results["liveModes"] == "act"
     # Две проверки связи с инструментом — через Chat Completions и через Responses.
     check, astra = fake_openai.requests
     assert fake_openai.headers[0]["authorization"] == f"Bearer {KEY}"

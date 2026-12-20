@@ -1,0 +1,145 @@
+"""Структурированный план одной программы. Проверяется целиком до первого ввода."""
+
+from __future__ import annotations
+
+import math
+import unicodedata
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from assistant.actions.input import parse_hotkey
+from assistant.actions.registry import ActionError
+
+MAX_STEPS = 12
+Point = Annotated[list[Annotated[int, Field(ge=0, le=32767)]], Field(min_length=2, max_length=2)]
+Kind = Literal["click", "double_click", "type", "key", "scroll", "wait"]
+CONTROL_TOOLS = ("click_ui_element", "click_screen", "mouse_click", "hotkey", "type_text", "scroll")
+
+
+class _Object(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class Expect(_Object):
+    kind: Literal["tree_text", "screen_change", "region_change", "none"]
+    text: str = Field("", max_length=200)
+
+    @model_validator(mode="after")
+    def check(self) -> Expect:
+        if (self.kind == "tree_text") != bool(self.text.strip()):
+            raise ValueError("Для tree_text нужен текст нового результата")
+        return self
+
+
+class Step(_Object):
+    kind: Kind
+    title: str = Field(min_length=1, max_length=160, description="Короткая подпись шага для пользователя")
+    expect: Expect
+    element: int | None = Field(None, ge=1, le=150)
+    label: str = Field("", max_length=200, description="Точное имя элемента из списка окна")
+    at: Point | None = Field(None, description="Пиксели снимка [x, y], если элемента нет в списке")
+    text: str = Field("", max_length=200, description="Строка для type или сочетание для key")
+    direction: Literal["up", "down", "left", "right"] | None = None
+    pages: float = Field(1, gt=0, le=10)
+    seconds: float = Field(0, ge=0, le=10)
+    risky: bool = Field(False, description="Отправка, удаление, платёж или другое необратимое действие")
+
+    @model_validator(mode="after")
+    def check(self) -> Step:
+        if not self.title.strip():
+            raise ValueError("Назовите действие")
+        if self.at is not None and self.element is not None:
+            raise ValueError("Выберите либо элемент, либо точку снимка")
+        if (self.element is not None) != bool(self.label.strip()):
+            raise ValueError("Номер элемента и подпись указываются вместе")
+        if self.kind in ("click", "double_click", "scroll") and self.at is None and self.element is None:
+            raise ValueError("Нужна цель в текущем окне")
+        if self.kind in ("type", "key"):
+            if not self.text or self.at is not None:
+                raise ValueError("Для ввода нужна строка или клавиша")
+            if self.kind == "key":
+                try:
+                    codes = parse_hotkey(self.text)
+                except ActionError as exc:
+                    raise ValueError("Неизвестная клавиша") from exc
+                if len(codes) > 5 or any(key in (0x5B, 0x5C) for key in codes):
+                    raise ValueError("Для работы с другой программой откройте её отдельным действием")
+            elif (
+                any(unicodedata.category(c) in ("Cc", "Cs") for c in self.text)
+                or len(self.text.encode("utf-16-le")) > 400
+            ):
+                raise ValueError("Введите одну строку до 200 символов без перевода строки и табуляции")
+        elif self.text:
+            raise ValueError("Текст нужен только для ввода или клавиши")
+        if self.kind == "wait":
+            if self.at or self.element or not self.seconds or not math.isfinite(self.seconds):
+                raise ValueError("Укажите задержку от 0 до 10 секунд без цели")
+        elif self.seconds:
+            raise ValueError("Задержка доступна только в wait")
+        if (self.kind == "scroll") != (self.direction is not None):
+            raise ValueError("Укажите направление прокрутки")
+        if self.expect.kind == "region_change" and self.at is None:
+            raise ValueError("Проверка области доступна только для точки на снимке")
+        return self
+
+
+class Plan(_Object):
+    app: str = Field(min_length=1, max_length=260, description="Программа из поля app последнего экрана")
+    steps: list[Step] = Field(min_length=1, max_length=MAX_STEPS)
+    done: bool = False
+    summary: str = Field("", max_length=300)
+
+    @model_validator(mode="after")
+    def check(self) -> Plan:
+        if self.done and (not self.summary.strip() or self.steps[-1].expect.kind != "tree_text"):
+            raise ValueError("Для завершения нужен проверяемый текст последнего шага и короткий итог")
+        return self
+
+
+def plan_tool() -> dict[str, Any]:
+    """Схема без ссылок на вложенные типы для разных OpenAI-совместимых API."""
+    schema = Plan.model_json_schema()
+    definitions = schema.pop("$defs")
+
+    def inline(node: Any) -> Any:
+        if isinstance(node, list):
+            return [inline(n) for n in node]
+        if not isinstance(node, dict):
+            return node
+        if "$ref" in node:
+            return inline(definitions[node["$ref"].split("/")[-1]])
+        if "anyOf" in node:
+            return inline({**node["anyOf"][0], **{k: v for k, v in node.items() if k != "anyOf"}})
+        return {
+            key: (
+                {prop: inline(value) for prop, value in item.items()} if key == "properties" else inline(item)
+            )
+            for key, item in node.items()
+            if key not in ("title", "default")
+        }
+
+    return {
+        "type": "function",
+        "function": {
+            "name": "run_plan",
+            "description": "До 12 шагов в одном окне. При несовпадении план остановится.",
+            "parameters": inline(schema),
+        },
+    }
+
+
+PROMPT = """
+В Live для управления интерфейсом вызывай run_plan. Составь за один вызов все предсказуемые шаги
+в одной программе. Бери app, номер element и точную подпись label из свежего списка. Для кнопок
+без подписи используй at=[x,y] в пикселях последнего снимка. Не придумывай номера и координаты.
+Для type и key место задаёт element или уже проверенный фокус. Для scroll укажи цель и направление.
+Если открылось другое окно, меню или диалог, сначала изучи новый экран. Для смены приложения
+используй open_app или focus_window отдельно. Не управляй интерфейсом через команды оболочки.
+Для каждого шага укажи title по-русски и expect.kind. tree_text с text проверяет ПОЯВЛЕНИЕ текста.
+screen_change проверяет изменение элементов, region_change — области у точки. Для флажка проверяй
+новое состояние через tree_text. Если результат промежуточного шага не виден, используй none.
+Рискованные шаги, включая отправку, удаление и оплату, помечай risky=true. После отказа прекрати
+задачу. Не повторяй сделанное при ошибке проверки. Если финальный tree_text доказывает успех,
+укажи done=true и краткий итог summary. Не сообщай об успехе заранее. Если данных не хватает, спроси.
+"""

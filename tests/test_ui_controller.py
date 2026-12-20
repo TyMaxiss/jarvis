@@ -142,6 +142,7 @@ def test_state_matches_interface(world: SimpleNamespace) -> None:
         "name",
         "version",
         "phone_enabled",
+        "live_task",
         "voice",
         "busy",
         "llm",
@@ -1171,3 +1172,20 @@ def test_cancel_phone_restore_while_loading(
     thread.join(3)
     assert not thread.is_alive() and not pc.phone.enabled
     assert pc.store.load().general.phone_address == (iface.address if how == "quit" else "")
+
+
+def test_live_mode_persists_and_only_current_task_accepts_controls(world: SimpleNamespace) -> None:
+    controller = world.controller
+    assert not controller.live_mode("surprise")
+    assert controller.live_mode("guide")
+    assert controller.config.voice.live_mode == "guide"
+    assert "live_mode: guide" in controller.store.config_path.read_text(encoding="utf-8")
+    task = controller.pipeline.live.begin("one", threading.Event(), lambda _: None)
+    assert not controller.live_mode("act")
+    assert not controller.live_control("old", "stop", 0, "")
+    assert controller.live_control("one", "pause", 0, "")
+    assert controller.state()["live_task"]["phase"] == "paused"
+    assert controller.live_control("one", "resume", 0, "")
+    controller.send_text("Сначала открой вторую вкладку")
+    assert task.finish(False) == "Сначала открой вторую вкладку"
+    assert world.bus.of("live_task")[-1]["phase"] == "cancelled"

@@ -225,7 +225,21 @@ export interface PhoneStatus {
   qr?: string
 }
 
+export type LiveMode = 'act' | 'plan' | 'guide'
+export type LiveControl = 'pause' | 'resume' | 'next' | 'steer' | 'stop'
+export interface LiveTask {
+  id: string
+  mode: LiveMode
+  phase: 'idle' | 'running' | 'paused' | 'guide' | 'done' | 'failed' | 'cancelled'
+  steps: string[]
+  index: number
+  note: string
+  origin?: 'phone'
+  issues?: number[]
+}
+
 export interface AppState {
+  live_task: LiveTask
   phone_enabled?: boolean
   name: string
   version: string
@@ -395,6 +409,7 @@ export interface Step {
 }
 
 export type AssistantEvent =
+  | { type: 'live_task'; payload: LiveTask }
   | { type: 'state'; payload: AppState }
   | { type: 'voice'; payload: { state: VoiceState; detail: string } }
   | { type: 'voice_progress'; payload: { text: string; fraction: number | null } }
@@ -434,6 +449,8 @@ export interface AssistantApi {
   voice_listen(): Promise<void>
   phone_control(action: PhoneAction, address?: string): Promise<PhoneStatus | null>
   voice_live(enabled: boolean): Promise<void>
+  live_mode(mode: LiveMode): Promise<boolean>
+  live_control(id: string, action: LiveControl, index: number, text: string): Promise<boolean>
   voice_stop(): Promise<void> // остановить задачу, речь и прослушивание (как Ctrl+Alt+Q)
   send_text(text: string): Promise<void>
   confirm_answer(id: string, yes: boolean): Promise<void>

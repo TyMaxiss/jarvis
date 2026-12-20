@@ -63,6 +63,14 @@
         <item name="android:textSize">15sp</item>
         <item name="android:paddingHorizontal">5dp</item>
     </style>
+    <style name="Button.Mode.Live">
+        <item name="android:paddingHorizontal">3dp</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">12sp</item>
+        <item name="android:autoSizeMaxTextSize">14sp</item>
+        <item name="android:autoSizeStepGranularity">1sp</item>
+    </style>
     <style name="Icon">
         <item name="android:layout_width">48dp</item>
         <item name="android:layout_height">48dp</item>

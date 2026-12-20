@@ -16,12 +16,16 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from assistant.actions.executor import ActionExecutor, RunResult, StepResult, StepStatus
-from assistant.actions.registry import ArgsError, UnknownActionError
+from assistant.actions.registry import ActionError, ArgsError, UnknownActionError
+from assistant.actions.screen import Screen
 from assistant.actions.winapi import WindowInfo
 from assistant.commands.loader import Command, render_reply, substitute
+from assistant.live.runner import bind_click
+from assistant.live.task import LiveSession, LiveTask, Mode
 from assistant.llm.agent import Agent, AgentResult, AgentStatus, AgentStep
 from assistant.llm.client import preload_sdk
 from assistant.nlu.matcher import MatchedCommand, Matcher, MatchResult
+from assistant.nlu.screen import screen_declined
 from assistant.nlu.stop import is_stop_phrase
 from assistant.safety.confirm import Confirmer
 from assistant.tts.base import Speaker
@@ -112,6 +116,7 @@ class Pipeline:
         speaker: Speaker,
         window_provider: Callable[[], WindowInfo],
         agent: Agent | None = None,
+        screen: Screen | None = None,
     ) -> None:
         self._matcher = matcher
         self._executor = executor
@@ -119,6 +124,8 @@ class Pipeline:
         self._window_provider = window_provider
         self._agent = agent
         self._cancel = threading.Event()
+        self.live = LiveSession()
+        self._screen = screen
         # Голос и консоль могут прислать фразы одновременно — выполняем по одной.
         self._lock = threading.Lock()
         # Что ещё остановить вместе с задачей (stop): речь, прослушивание, вопрос «да/нет».
@@ -147,8 +154,9 @@ class Pipeline:
 
     def for_phone(self, speaker: Speaker) -> Pipeline:
         """Отдельная история и отмена. Матчер, права, журнал и очередь исполнения общие с ПК."""
-        phone = Pipeline(self._matcher, self._executor, speaker, self._window_provider)
+        phone = Pipeline(self._matcher, self._executor, speaker, self._window_provider, screen=self._screen)
         phone._lock = self._lock
+        phone.live = LiveSession(mirror=self.live)
         return phone
 
     def reload_commands(self, commands: list[Command]) -> None:
@@ -204,6 +212,7 @@ class Pipeline:
         *,
         live: bool = False,
         interrupted: threading.Event | None = None,
+        interactive: bool = True,
     ) -> PipelineResult:
         """Обрабатывает фразу: ищет команду, выполняет, произносит ответ.
 
@@ -212,6 +221,7 @@ class Pipeline:
             source: откуда пришла фраза (local, voice или phone).
             confirmer: как подтверждать рискованные действия для этой фразы.
             interrupted: источник уже отменил фразу до входа в конвейер.
+            interactive: для однократной команды телефона оставляем прежний контекст экрана.
         """
         if self.is_stop(text):
             # Без блокировки: стоп не ждёт задачу, которую останавливает.
@@ -226,10 +236,50 @@ class Pipeline:
                 if self._stops != stops or (interrupted is not None and interrupted.is_set()):
                     log.info("«%s» не выполняю: ассистента остановили", text)
                     result = self._stopped(text)
+                elif live and interactive:
+                    result = self._run_live(text, source, confirmer, stops, interrupted)
                 else:
                     result = self._handle(text, source, confirmer, new_request(), live=live)
         self._journal_phrase(result, source)
         return result
+
+    def _run_live(
+        self, text: str, source: str, confirmer: Confirmer | None, stops: int,
+        interrupted: threading.Event | None,
+    ) -> PipelineResult:
+        """При уточнении прекращаем старый план и сохраняем общий порядок действий ПК и телефона."""
+        original = text
+        previous = ""
+        without_screen = False
+        while True:
+            without_screen |= screen_declined(text)
+            task = self.live.begin(new_request(), self._cancel, self._speaker.say)
+            task.previous = previous
+            try:
+                result = self._handle(text, source, confirmer, task.request, live=True, task=task)
+            except BaseException:
+                task.finish(False)
+                raise
+            task.checkpoint()
+            correction = task.finish(result.ok)
+            if not correction:
+                return result
+            self._journal_phrase(result, source)
+            self._cancel.clear()
+            if self._stops != stops or (interrupted is not None and interrupted.is_set()):
+                return self._stopped(correction)
+            if self.is_stop(correction):
+                self.stop()
+                return self._stopped(correction)
+            previous = original
+            if text != original:
+                previous += f"\nПредыдущее уточнение пользователя — {text}"
+            if without_screen and not screen_declined(previous):
+                # Отказ в одном из более ранних уточнений действует до конца этой задачи.
+                previous += "\nБез экрана."
+            if task.index and task.mode == Mode.ACT:
+                previous += f"\nДо уточнения начато шагов — {task.index}. Проверь, что уже сделано."
+            text = correction
 
     def _stopped(self, text: str) -> PipelineResult:
         """Итог фразы, вместо которой ассистента остановили."""
@@ -289,7 +339,8 @@ class Pipeline:
         )
 
     def _handle(
-        self, text: str, source: str, confirmer: Confirmer | None, request: str, *, live: bool
+        self, text: str, source: str, confirmer: Confirmer | None, request: str, *, live: bool,
+        task: LiveTask | None = None,
     ) -> PipelineResult:
         started = time.perf_counter()
         match = self._matcher.match(text, self._window_provider())
@@ -314,6 +365,7 @@ class Pipeline:
                     on_step=self.on_agent_step,
                     live=live,
                     request=request,
+                    **({"task": task} if task is not None else {}),
                 )
                 reply = agent.text
                 if agent.status is AgentStatus.CANCELLED and not reply:
@@ -332,19 +384,22 @@ class Pipeline:
 
         outcomes: list[CommandOutcome] = []
         for matched in match.matches:
-            outcome = self._run_command(matched, text, source, confirmer, request)
+            outcome = self._run_command(matched, text, source, confirmer, request, task=task)
             outcomes.append(outcome)
             if self._cancel.is_set() or not outcome.run.ok:
                 break
         reply = " ".join(o.reply for o in outcomes if o.reply)
+        if task is not None and task.mode != Mode.ACT and outcomes and all(o.run.ok for o in outcomes):
+            reply = task.summary()
         total_ms = (time.perf_counter() - started) * 1000
         log.info("Задержки: матчинг %.0f мс, текст → результат %.0f мс", match_ms, total_ms)
-        if reply and not self._cancel.is_set():
+        if reply and not self._cancel.is_set() and (task is None or task.checkpoint()):
             self._speaker.say(reply)
         return PipelineResult(text, "local", match, outcomes, reply, match_ms, total_ms, request=request)
 
     def _run_command(
-        self, matched: MatchedCommand, phrase: str, source: str, confirmer: Confirmer | None, request: str
+        self, matched: MatchedCommand, phrase: str, source: str, confirmer: Confirmer | None, request: str,
+        *, task: LiveTask | None = None,
     ) -> CommandOutcome:
         """Подставляет слоты в шаги команды и выполняет их."""
         command = matched.command
@@ -352,7 +407,16 @@ class Pipeline:
             planned = self._executor.plan(
                 (step.action, substitute(step.args, matched.slots)) for step in command.steps
             )
-        except (ArgsError, UnknownActionError) as exc:
+            mandatory = False
+            question = f"Выполнить «{matched.text}»?"
+            if task and self._screen and not self._executor.dry_run and task.mode == Mode.ACT:
+                for i, item in enumerate(planned):
+                    if item.action.name == "click_ui_element":
+                        planned[i], ask, prompt = bind_click(self._screen, task, item)
+                        if ask:
+                            mandatory = True
+                            question += " " + prompt
+        except (ActionError, ArgsError, UnknownActionError) as exc:
             log.warning("Команда %s: %s", command.id, exc)
             return CommandOutcome(matched, RunResult([], StepStatus.FAILED), f"Не могу выполнить: {exc}")
 
@@ -362,11 +426,13 @@ class Pipeline:
             command_id=command.id,
             phrase=phrase,
             require_confirm=command.confirm,
-            question=f"Выполнить «{matched.text}»?",
+            question=question,
+            mandatory=mandatory,
             confirmer=confirmer,
             on_step=self.on_command_step,
             request=request,
             cancel=self._cancel,
+            live=task,
         )
         if run.status is StepStatus.CANCELLED:
             reply: str | None = "Отменено"

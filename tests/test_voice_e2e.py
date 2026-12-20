@@ -917,3 +917,48 @@ def test_android_audio_on_pc(
                     print(f"\n::notice title=Live / Whisper::{report}", flush=True)
     finally:
         phone.close()
+        assert wait_until(lambda: not phone._loop.alive, timeout=5)
+
+
+def test_live_whisper_can_steer_guided_phone_task(
+    tmp_path: Path, reference_piper: PiperTTS, stt: WhisperSTT
+) -> None:
+    """Во время первой подсказки пользователь без имени произносит уточнение тем же микрофоном."""
+    from assistant.phone.session import PhoneSession
+    from assistant.tts.base import RoutedSpeaker
+    from tests.conftest import wait_until
+    from tests.test_pipeline import build
+    from tests.voice_fakes import blocks
+
+    pc, speaker, actions = build(tmp_path)
+    events: list[dict[str, Any]] = []
+    audio = np.concatenate([gap(0.55), say(reference_piper, "Который час?"), gap(1.2)])
+    phone = PhoneSession(events.append, lambda: CONFIG, pc, RoutedSpeaker(speaker), lambda _: None, stt)
+
+    def guides() -> list[str]:
+        return [
+            m["task"]["id"] for m in events
+            if m["type"] == "live_task" and m["task"]["phase"] == "guide"
+        ]
+
+    try:
+        phone.control(
+            {"type": "listen", "mode": "live", "live_mode": "guide", "live_controls": True, "id": 1}
+        )
+        assert wait_until(lambda: any(m["type"] == "listening" for m in events))
+        for turn in (1, 2):
+            for frame in blocks(audio):
+                phone.audio(1, frame.astype("<i2", copy=False).tobytes())
+            assert wait_until(lambda n=turn: len(guides()) == n, timeout=40), events
+        first, second = guides()
+        assert first != second and sum(m["type"] == "heard" for m in events) == 2
+        assert any(
+            m["type"] == "live_task" and m["task"]["id"] == first and m["task"]["phase"] == "cancelled"
+            for m in events
+        )
+        phone.control({"type": "live_control", "id": 1, "task": second, "index": 1, "action": "next"})
+        assert wait_until(lambda: any(m["type"] == "result" and m["ok"] for m in events)), events
+        assert not actions and not speaker.said
+    finally:
+        phone.close()
+        assert wait_until(lambda: not phone._loop.alive, timeout=5)

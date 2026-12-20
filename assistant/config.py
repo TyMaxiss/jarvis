@@ -154,6 +154,7 @@ class VoiceConfig(_Section):
     )
     stop_key: str = Field("ctrl+alt+q", description="Прервать речь ассистента и задачу нейросети")
     followup_seconds: float = Field(5, ge=0, le=60, description="Сколько слушать продолжение без имени")
+    live_mode: Literal["act", "plan", "guide"] = Field("act", description="Режим задач Live на ПК")
     live_timeout: int = Field(
         60, ge=10, le=600, description="Через сколько секунд тишины выключить Live режим"
     )

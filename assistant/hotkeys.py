@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -61,6 +62,27 @@ class HotkeyManager:
 
         self._removers.append(self._kb().add_hotkey(combo, fire, suppress=False))
         log.info("Горячая клавиша %s", combo)
+
+    def add_double_escape(self, current: Callable[[], str], stop: Callable[[], None]) -> None:
+        """Два отпускания Esc в одной задаче. Удержание не срабатывает на автоповторе."""
+        kb = self._kb()
+        codes = {code for alternatives in self._parse("esc") for code in alternatives}
+        last = 0.0
+        request = ""
+
+        def handler(event: Any) -> None:
+            nonlocal last, request
+            if event.scan_code not in codes or event.event_type != kb.KEY_UP or self._paused.is_set():
+                return
+            now = time.monotonic()
+            active = current()
+            if active and active == request and now - last <= 0.5:
+                request = ""
+                stop()
+            else:
+                last, request = now, active
+
+        self._removers.append(kb.hook(handler))
 
     def add_hold(self, combo: str, on_press: Callable[[], None], on_release: Callable[[], None]) -> None:
         """on_press — когда сочетание зажато, on_release — когда отпущена любая из его клавиш.

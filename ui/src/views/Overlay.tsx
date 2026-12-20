@@ -72,8 +72,17 @@ export function Overlay({ framed = false }: { framed?: boolean }) {
     return () => window.clearTimeout(timer)
   }, [wanted, nextGlass, present, style, glass])
   const dialog = app?.voice.live ?? false
-  if (style === 'orb') return <Orb state={state} dialog={dialog} level={level} present={present} glass={glass} snap={snap} framed={framed} />
-  return <Pill state={state} level={level} framed={framed} dialog={dialog} />
+  const task = app?.live_task
+  const title = task?.steps[task.index - 1]
+  const running = task && ['guide', 'running', 'paused'].includes(task.phase)
+  const showTask = running && !state.confirm && !state.words && (title || task.phase === 'paused')
+  const view: OverlayState = showTask ? {
+    ...state, mode: 'working',
+    heard: task.phase === 'paused' ? 'Задача на паузе' : `Шаг ${task.index} из ${task.steps.length}`,
+    reply: task.phase === 'paused' ? 'Скажите «Продолжай» или откройте Джарвис' : title ?? '',
+  } : state
+  if (style === 'orb') return <Orb state={view} dialog={dialog} level={level} present={present} glass={glass} snap={snap} framed={framed} />
+  return <Pill state={view} level={level} framed={framed} dialog={dialog} />
 }
 
 /** Вызывает action через count кадров: к тому времени браузер успел отрисовать прежние изменения. */

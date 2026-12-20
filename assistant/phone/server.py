@@ -238,6 +238,7 @@ class PhoneServer:
                     "computer": socket.gethostname()[:64],
                     "token": token,
                     "screen_mode": session.screen_mode,
+                    "live_controls": True,
                 }
             )
             while not self._stop.is_set():

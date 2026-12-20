@@ -175,3 +175,41 @@ describe('Live режим', () => {
     expect(start.disabled).toBe(true)
   })
 })
+
+describe('Управление задачей Live', () => {
+  it('показывает три режима и записывает выбор до запуска микрофона', async () => {
+    const state = await createMockApi(() => {}).get_state()
+    call.mockResolvedValue(true)
+    render(<Home state={state} onOpenSettings={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Выполнить', pressed: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Подсказывать' })).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Показать план' })) })
+    expect(call).toHaveBeenCalledWith('live_mode', 'plan')
+    expect(call).not.toHaveBeenCalledWith('voice_live', true)
+  })
+
+  it('привязывает кнопки к задаче и номеру шага, оставляет микрофон включённым', async () => {
+    const state = await createMockApi(() => {}).get_state()
+    state.voice.live = true
+    state.live_task = { id: 'one', mode: 'guide', phase: 'guide', steps: ['Откройте блокнот', 'Введите текст'], index: 2, note: '' }
+    call.mockResolvedValue(true)
+    const { rerender } = render(<Home state={state} onOpenSettings={() => {}} />)
+    expect(screen.getByText('Введите текст').closest('li')?.getAttribute('aria-current')).toBe('step')
+    expect(screen.getByRole('button', { name: 'Выполнить' }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Дальше' }))
+    expect(call).toHaveBeenCalledWith('live_control', 'one', 'next', 2, '')
+    fireEvent.click(screen.getByRole('button', { name: 'Приостановить' }))
+    expect(call).toHaveBeenCalledWith('live_control', 'one', 'pause', 2, '')
+    const paused = { ...state.live_task, phase: 'paused' as const }
+    rerender(<Home state={{ ...state, live_task: paused }} onOpenSettings={() => {}} />)
+    expect(screen.queryByRole('button', { name: 'Дальше' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Продолжить задачу' }))
+    expect(call).toHaveBeenCalledWith('live_control', 'one', 'resume', 2, '')
+    fireEvent.change(screen.getByLabelText('Уточнение задачи'), { target: { value: 'Сохрани в другую папку' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Уточнить' })) })
+    expect(call).toHaveBeenCalledWith('live_control', 'one', 'steer', 2, 'Сохрани в другую папку')
+    fireEvent.click(screen.getByRole('button', { name: 'Остановить задачу' }))
+    expect(call).toHaveBeenCalledWith('live_control', 'one', 'stop', 2, '')
+    expect(call).not.toHaveBeenCalledWith('voice_stop')
+  })
+})

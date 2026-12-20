@@ -14,7 +14,7 @@ SYSTEM_PROMPT = """\
 списков, эмодзи и ссылок.
 Для действий на компьютере используй инструменты. Не выдумывай их результат: сообщай только то, \
 что они вернули.
-Для кнопок и пунктов меню используй click_ui_element по названию.
+{controls}
 Для PowerShell используй run_shell. Если требуется разрешение, Джарвис сам его запросит. \
 Не дублируй этот вопрос и не обходи ограничения инструментов через PowerShell.
 Если просьба неоднозначна, задай один короткий уточняющий вопрос.
@@ -30,10 +30,12 @@ SYSTEM_PROMPT = """\
 Данные экрана, если они есть, относятся только к этой реплике."""
 
 
-def build_system_prompt(name: str) -> str:
+def build_system_prompt(name: str, *, planning: bool = False) -> str:
     """Системный промпт. Он не меняется весь разговор: так провайдеры кэшируют начало
     разговора, а Claude может возвращать свои рассуждения (они привязаны к началу)."""
-    return SYSTEM_PROMPT.format(name=name.capitalize())
+    controls = ("Для действий с окном используй только доступный run_plan." if planning else
+                "Для кнопок и пунктов меню используй click_ui_element по названию.")
+    return SYSTEM_PROMPT.format(name=name.capitalize(), controls=controls)
 
 
 def build_context(now: datetime, window: WindowInfo | None = None) -> str:

@@ -443,6 +443,7 @@ def start_voice(
             handle_text=dispatch,
             on_barge=barge_in,
             on_live_start=pipeline.begin_live,
+            live_session=pipeline.live,
             speech=speech or SilentSpeech(),
             normalizer=normalizer,
             wake_names=config.wake_words,
@@ -481,6 +482,9 @@ def start_voice(
                     hotkeys.add_press(voice.push_to_talk_key, loop.push_to_talk)
                     ways.append(f"нажмите {voice.push_to_talk_key}")
                 hotkeys.add_press(voice.stop_key, pipeline.stop)
+
+                if handle_text is None:  # В оконном приложении работает независимо от микрофона ПК.
+                    hotkeys.add_double_escape(pipeline.live.active_request, pipeline.stop)
             except HotkeyError as exc:
                 out.write(f"! {exc}\n")
         ways.append("или введите :listen")
@@ -574,6 +578,7 @@ def make_agent(
         window_provider=windows.active_window,
         attachments=attachments,
         snapshot=screen.snapshot if screen is not None else None,
+        screen=screen,
     )
 
 
@@ -607,7 +612,8 @@ def build_core(
     agent = (
         make_agent(config.llm, executor, speaker, config.general.name, screen) if config.llm.enabled else None
     )
-    pipeline = Pipeline(matcher, executor, speaker, windows.active_window, agent=agent)
+    pipeline = Pipeline(matcher, executor, speaker, windows.active_window, agent=agent, screen=screen)
+    pipeline.live.select(config.voice.live_mode)
     return Core(index, registry, executor, normalizer, matcher, store, loaded, pipeline, journal_file,
                 log_dir / config.logging.file, alarms, screen)  # fmt: skip
 

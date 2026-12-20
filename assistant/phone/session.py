@@ -129,6 +129,12 @@ class PhoneConfirmation:
                 self._answer = value
                 self._done.set()
 
+    def withdraw(self) -> None:
+        """Снять только текущий вопрос при паузе или уточнении, сохранив сам сеанс."""
+        with self._lock:
+            self._answer = None
+            self._done.set()
+
     def cancel(self) -> None:
         with self._lock:
             self._cancelled = True
@@ -137,7 +143,7 @@ class PhoneConfirmation:
 
 
 class PhoneSession:
-    """Клиент не задаёт текст команды. Только PCM, управление записью и ответ на подтверждение."""
+    """Первый запрос — только PCM. Уточнения привязаны к текущей задаче и сеансу."""
 
     def __init__(
         self,
@@ -163,6 +169,9 @@ class PhoneSession:
         self._confirmation = PhoneConfirmation(self._emit, ask=cfg.general.confirm_phone_actions)
         self._pipeline = desktop.for_phone(self._speech)
         self._turn = 0
+        self._live_controls = False
+        self._pipeline.live.on_change = self._task_view
+        self._pipeline.live.on_interrupt = self._task_interrupt
         self._save_choices = False
         self._active = False
         self._recording = False
@@ -202,6 +211,7 @@ class PhoneSession:
             on_stop=self._cancel,
             on_barge=self._cancel,
             on_live_start=self._pipeline.begin_live,
+            live_session=self._pipeline.live,
         )
         self._loop.start()
 
@@ -216,7 +226,13 @@ class PhoneSession:
         return "off" if cfg.general.dry_run else cfg.llm.screen_mode
 
     def refresh_screen(self) -> None:
-        """Переключение экрана не завершает Live на телефоне."""
+        """Сразу обновляем предупреждение на телефоне, в том числе между репликами."""
+        self._sync_screen()
+        if not self._closed:
+            # Тот же формат, что у периодической проверки связи. Данные окна не передаём.
+            self._send({"type": "pong", "screen_mode": self.screen_mode})
+
+    def _sync_screen(self) -> None:
         agent = self._pipeline.agent
         automatic = self._config().llm.auto_screen
         if agent is not None and agent.settings.auto_screen != automatic:
@@ -231,9 +247,18 @@ class PhoneSession:
             return
         self._send({**data, "id": self._turn})
 
+    def _task_view(self, view: dict[str, Any]) -> None:
+        if self._live_controls and self._active:
+            self._emit({"type": "live_task", "task": view})
+
+    def _task_interrupt(self, action: str) -> None:
+        if action in ("stop", "steer", "pause"):
+            self._confirmation.withdraw()
+        self._speech.stop()
+
     def control(self, message: dict[str, Any]) -> None:
         kind, turn = message["type"], message.get("id")
-        if kind not in ("listen", "stop", "played", "answer", "save_answer", "audio"):
+        if kind not in ("listen", "stop", "played", "answer", "save_answer", "audio", "live_control"):
             raise ValueError("Неподдерживаемое сообщение")
         if type(turn) is not int or not 1 <= turn < 2**31:
             raise ValueError("Нужен номер сеанса")
@@ -241,6 +266,10 @@ class PhoneSession:
             mode = message.get("mode")
             if self._active or turn <= self._turn or mode not in ("once", "live"):
                 raise ValueError("Неверное начало сеанса")
+            self._live_controls = message.get("live_controls") is True
+            live_mode = message.get("live_mode", "act")
+            if (not self._live_controls and live_mode != "act") or not self._pipeline.live.select(live_mode):
+                raise ValueError("Неверный режим задач Live")
             self._speech.stop()
             self._turn = turn
             self._save_choices = message.get("save_choices") is True
@@ -248,7 +277,7 @@ class PhoneSession:
             self._cancelled.clear()
             self._confirmation.reset()
             self._pipeline.set_agent(self._make_agent(self._speech))
-            self.refresh_screen()
+            self._sync_screen()
             self._active = True
             self._loop.set_live_timeout(self._config().voice.live_timeout)
             # Старые клиенты не показывают смену режима. У них «Команда» всегда однократная.
@@ -261,6 +290,19 @@ class PhoneSession:
             return  # запоздалый ответ или остановка предыдущего сеанса
         elif kind == "stop":
             self.interrupt()
+        elif kind == "live_control" and self._live_controls:
+            if not self._active or self._interrupted.is_set():
+                return
+            request, action = message.get("task"), message.get("action")
+            index, text = message.get("index", 0), message.get("text", "")
+            if (
+                type(index) is not int or not isinstance(text, str) or len(text) > 1000
+                or not isinstance(request, str) or action not in ("pause", "resume", "next", "steer", "stop")
+            ):
+                raise ValueError("Неверная команда управления задачей")
+            # Запоздавшие нажатия (в том числе повторное «Дальше») ничего не запускают.
+            if not self._pipeline.live.control(request, action, index=index, text=text):
+                self._task_view(self._pipeline.live.snapshot())
         elif kind == "played" and type(message.get("utterance")) is int:
             self._speech.played(message["utterance"])
         elif kind == "audio" and type(message.get("utterance")) is int and type(message.get("part")) is int:
@@ -303,7 +345,8 @@ class PhoneSession:
             with self._routed.reply_to(self._speech), phone_dialogs(choose, self._cancelled):
                 # Оба режима телефона используют правила экрана и контекст Live.
                 return self._pipeline.handle_text(
-                    text, "phone", confirmer, live=True, interrupted=self._cancelled
+                    text, "phone", confirmer, live=True, interrupted=self._cancelled,
+                    interactive=self._loop.live,
                 )
         except Exception:
             self._emit({"type": "error", "text": "Не удалось выполнить команду. Проверьте журнал на ПК."})

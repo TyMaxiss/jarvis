@@ -236,6 +236,9 @@ class UiController:
         self.on_update: Callable[[str], None] | None = None  # уведомление в трее о новой версии
         self.editor = CommandEditor(commands, executor.registry, lambda: pipeline.matcher)
         pipeline.on_stop.append(self._stopped_by_user)
+        pipeline.live.select(config.voice.live_mode)
+        pipeline.live.on_change = lambda view: self.bus.emit("live_task", view)
+        pipeline.live.on_interrupt = self._live_interrupt
         self.overlay = OverlayController(
             show=self._show_overlay,
             hide=self._hide_overlay,
@@ -271,6 +274,7 @@ class UiController:
             "name": config.general.name.capitalize(),
             "version": __version__,
             "phone_enabled": bool(self.phone and self.phone.enabled),
+            "live_task": self.pipeline.live.snapshot(),
             "voice": {
                 "enabled": voice is not None,
                 "state": self._voice_state if voice is not None else "off",
@@ -590,6 +594,28 @@ class UiController:
         if self.voice is not None:
             self.voice.loop.push_to_talk()
 
+    def live_mode(self, mode: str) -> bool:
+        session = self.pipeline.live
+        previous = session.mode
+        if not session.select(mode):
+            return False
+        try:
+            self._apply(self.store.set_live_mode(mode))
+        except SettingsError as exc:
+            session.select(previous)
+            self.bus.emit("toast", {"kind": "error", "text": " ".join(exc.errors)}, to=["main"])
+            return False
+        return True
+
+    def live_control(self, request: str, action: str, index: int, text: str) -> bool:
+        return self.pipeline.live.control(request, action, index=index, text=text)
+
+    def _live_interrupt(self, action: str) -> None:
+        if action in ("stop", "steer", "pause"):
+            self.confirmer.cancel_all()
+        if self.speech:
+            self.speech.stop()
+
     def voice_live(self, enabled: bool) -> None:
         """Диалог запускается только по явной команде. Выход прерывает и текущую задачу."""
         if self.voice is None:
@@ -676,6 +702,10 @@ class UiController:
         """Команда текстом из быстрого чата: выполняется в фоне, ход — событиями."""
         phrase = " ".join(text.split())[:1000]
         if phrase:
+            task = self.pipeline.live.current
+            if task and task.active and not self.pipeline.is_stop(phrase):
+                self.pipeline.live.control(task.request, "steer", text=phrase)
+                return
             self._background(self._run_text, phrase, name="ui-text")
 
     def _run_text(self, phrase: str) -> None:

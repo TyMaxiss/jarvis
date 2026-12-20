@@ -274,6 +274,7 @@ function makeState(): AppState {
   const params = new URLSearchParams(window.location.search) // ?theme=light, ?style=orb
   return {
     name: 'Джарвис',
+    live_task: { id: '', mode: 'act', phase: 'idle', note: '', steps: [], index: 0 },
     version: '0.6.0',
     voice: {
       enabled: true,
@@ -581,6 +582,20 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
         pushState()
       }
       return structuredClone(phone)
+    },
+    async live_mode(mode) {
+      state.live_task = { id: '', mode, phase: 'idle', note: '', steps: [], index: 0 }
+      pushState()
+      return true
+    },
+    async live_control(id, action, index) {
+      const t = state.live_task
+      if (t.id !== id || t.index !== index) return false
+      if (action === 'next') t.index++
+      t.phase = action === 'stop' || action === 'steer' ? 'cancelled'
+        : action === 'pause' ? 'paused' : t.index > t.steps.length ? 'done' : t.mode === 'guide' ? 'guide' : 'running'
+      pushState()
+      return true
     },
     async voice_live(enabled: boolean) {
       state.voice.live = enabled

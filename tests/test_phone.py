@@ -714,8 +714,8 @@ def test_live_screen_can_be_toggled_without_losing_the_phone_conversation(
     for number, automatic in enumerate([True, False, True]):
         lan.config.llm.auto_screen = automatic
         lan.host.refresh_screen()
-        phone.send("ping")
-        assert phone.until("pong")["screen_mode"] == ("image" if automatic else "request")
+        # Не ждём следующей проверки связи. Телефон сразу знает, что уйдёт с новой репликой.
+        assert phone.until("pong") == {"type": "pong", "screen_mode": "image" if automatic else "request"}
         phone.say(5250 + number)
         phone.until("result")
         assert phone.until("listening")["live"]
@@ -903,3 +903,96 @@ def test_disable_cuts_off_idle_and_unauthenticated_connections(lan: SimpleNamesp
             entry.until("pong")
     lan.host.enable("127.0.0.1")
     assert lan.host.enabled and lan.host.access.paired
+
+
+def task_state(phone: Client, phase: str) -> dict[str, Any]:
+    for _ in range(12):
+        view = phone.until("live_task")["task"]
+        if view["phase"] == phase:
+            return view
+    raise AssertionError(phone.items)
+
+
+def test_live_controls_bound_to_authenticated_turn_task_and_step(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    assert phone.items[-1]["live_controls"] is True
+    phone.send("listen", mode="live", live_controls=True, live_mode="guide")
+    phone.until("listening")
+    phone.say(5214)
+    task = task_state(phone, "guide")
+    assert task["mode"] == "guide" and task["index"] == 1
+    assert lan.pc.live.snapshot()["origin"] == "phone"
+    assert lan.pc.live.active_request() == task["id"]
+    phone.send("live_control", task="old", action="steer", text="Громкость на сорок")
+    phone.send("live_control", task=task["id"], action="next", index=2)
+    phone.send("live_control", task=task["id"], action="pause")
+    assert task_state(phone, "paused")["id"] == task["id"]
+    assert lan.pc.live.control(task["id"], "resume")
+    assert task_state(phone, "guide")["index"] == 1
+    phone.send("live_control", task=task["id"], action="next", index=1)
+    assert phone.until("result")["ok"]
+    assert not lan.actions and not any(item["type"] == "confirm" for item in phone.items)
+    assert "origin" not in lan.pc.live.snapshot()
+    assert not lan.pc.live.active_request()
+
+
+def test_phone_can_steer_and_stop_guide_without_executing(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode="live", live_controls=True, live_mode="guide")
+    phone.until("listening")
+    phone.say(5211)
+    first = task_state(phone, "guide")
+    phone.send("live_control", task=first["id"], action="steer", text="Который час?")
+    second = task_state(phone, "guide")
+    assert second["id"] != first["id"] and second["steps"] != first["steps"]
+    phone.send("live_control", task=second["id"], action="stop")
+    assert task_state(phone, "cancelled")["id"] == second["id"]
+    assert not phone.until("result")["ok"] and not lan.actions
+    phone.until("listening")
+
+
+def test_phone_preview_no_side_effects_and_disconnect_unlocks_pc(lan: SimpleNamespace) -> None:
+    phone = lan.paired()
+    phone.send("listen", mode="live", live_controls=True, live_mode="plan")
+    phone.until("listening")
+    phone.say(5214)
+    assert "План без выполнения" in phone.until("result")["text"] and not lan.actions
+    phone.send("stop")
+    phone.until("idle")
+    phone.send("listen", id=2, mode="live", live_controls=True, live_mode="guide")
+    phone.until("listening")
+    phone.say(5211, turn=2)
+    task_state(phone, "guide")
+    phone.close()
+    assert wait_until(lambda: not lan.pc.busy) and not lan.actions
+
+
+@pytest.mark.parametrize("name", ["Отправить", "Удалить", "Оплатить"])
+def test_live_phone_plan_rechecks_risk_after_pause(lan: SimpleNamespace, name: str) -> None:
+    from tests.llm_fakes import tool_reply
+    from tests.test_live_plan import World, plan, step
+    from tests.test_screen import element
+
+    disguised = {**step(1, name), "title": "Продолжить", "risky": False}
+    w = World(tool_reply(("run_plan", plan(disguised))), vision=True)
+    button = element("Button", name, 5, 5)
+    w.desktop.elements = [button]
+    lan.model.agent = w.agent
+    lan.stt.script[5253] = "Сделай следующий шаг"
+    assert not lan.config.general.confirm_phone_actions
+    phone = lan.paired()
+    phone.send("listen", mode="live", live_controls=True, live_mode="act")
+    phone.until("listening")
+    phone.say(5253)
+    first = phone.until("confirm")
+    request = lan.pc.live.snapshot()["id"]
+    assert request and name in first["text"] and not w.desktop.pressed
+    phone.send("live_control", task=request, action="pause")
+    assert task_state(phone, "paused")["id"] == request
+    phone.send("live_control", task=request, action="resume")
+    second = phone.until("confirm")
+    assert second["question"] != first["question"] and name in second["text"]
+    phone.send("answer", question=first["question"], yes=True)
+    phone.send("answer", question=second["question"], yes=False)
+    assert not phone.until("result")["ok"]
+    assert not w.desktop.pressed and not w.ask.questions and w.desktop.frames == 1

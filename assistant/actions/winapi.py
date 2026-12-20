@@ -34,6 +34,7 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 MAPVK_VK_TO_VSC = 0
 MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x1000
 WHEEL_DELTA = 120
 # Флаги нажатия и отпускания кнопок мыши.
 MOUSE_BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}
@@ -92,6 +93,10 @@ class INPUT(ctypes.Structure):
     _fields_ = (("type", wintypes.DWORD), ("u", _INPUTUNION))
 
 
+class _LastInput(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
 class _Api:
     """Набор функций WinAPI с объявленными типами аргументов."""
 
@@ -112,6 +117,10 @@ class _Api:
         self.SendInput = fn(user32, "SendInput", uint, uint, ctypes.POINTER(INPUT), ctypes.c_int)
         self.SetCursorPos = fn(user32, "SetCursorPos", boolean, ctypes.c_int, ctypes.c_int)
         self.GetCursorPos = fn(user32, "GetCursorPos", boolean, ctypes.POINTER(wintypes.POINT))
+        self.GetLastInputInfo = fn(user32, "GetLastInputInfo", boolean, ctypes.POINTER(_LastInput))
+        self.GetWindowRect = fn(user32, "GetWindowRect", boolean, hwnd, ctypes.POINTER(wintypes.RECT))
+        self.WindowFromPoint = fn(user32, "WindowFromPoint", hwnd, wintypes.POINT)
+        self.GetAncestor = fn(user32, "GetAncestor", hwnd, uint)
         self.LockWorkStation = fn(user32, "LockWorkStation", boolean)
         self.MapVirtualKeyW = fn(user32, "MapVirtualKeyW", uint, uint, uint)
         self.GetAsyncKeyState = fn(user32, "GetAsyncKeyState", ctypes.c_short, ctypes.c_int)
@@ -356,13 +365,22 @@ def mouse_button_events(button: str, *, double: bool = False) -> list[INPUT]:
     return events
 
 
-def wheel_event(clicks: int) -> INPUT:
+def wheel_event(clicks: int, *, horizontal: bool = False) -> INPUT:
     """Прокрутка колеса: плюс — от себя (вверх), минус — к себе (вниз)."""
     event = INPUT(type=INPUT_MOUSE)
     # mouseData — DWORD, а Windows читает его как знаковое число: минус передаётся дополнением.
     delta = (clicks * WHEEL_DELTA) & 0xFFFFFFFF
-    event.mi = MOUSEINPUT(dx=0, dy=0, mouseData=delta, dwFlags=MOUSEEVENTF_WHEEL, time=0, dwExtraInfo=0)
+    flags = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
+    event.mi = MOUSEINPUT(dx=0, dy=0, mouseData=delta, dwFlags=flags, time=0, dwExtraInfo=0)
     return event
+
+
+def last_input_tick() -> int | None:
+    """Метка времени последнего ввода в сеансе Windows, без чтения нажатых клавиш."""
+    if not IS_WINDOWS:
+        return None
+    data = _LastInput(ctypes.sizeof(_LastInput), 0)
+    return int(data.dwTime) if api().GetLastInputInfo(ctypes.byref(data)) else None
 
 
 def cursor_position() -> tuple[int, int]:

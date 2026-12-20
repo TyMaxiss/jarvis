@@ -1,9 +1,9 @@
 import type { AppState, ScreenMode, VoiceState } from './types'
 
 export const screenHint: Record<ScreenMode, string> = {
-  image: 'С каждой репликой модель получает свежий снимок активного монитора ПК.',
-  text: 'С каждой репликой модель получает описание активного окна ПК и его элементов.',
-  request: 'Экран доступен только по просьбе, например «Что сейчас на экране?»',
+  image: 'Модель получает свежий снимок активного монитора и список элементов при каждом запросе и пересмотре плана.',
+  text: 'Модель получает описание активного окна и список элементов при каждом запросе и пересмотре плана.',
+  request: 'Экран доступен только по просьбе. Джарвис обновит данные при пересмотре плана.',
   off: 'Передача экрана выключена.',
 }
 
@@ -29,6 +29,13 @@ export function voiceLabel(state: AppState | null): string {
     return voice.problem ? 'Голос недоступен' : voiceStates.off
   }
   if (voice.paused) return voiceStates.paused
+  const task = state.live_task
+  if (voice.live && (voice.state === 'processing' || voice.state === 'listening') && task && task.origin !== 'phone') {
+    if (task.phase === 'paused') return 'Задача на паузе'
+    if (task.phase === 'guide') return 'Ваш ход'
+    if (task.phase === 'running' && task.mode === 'plan') return 'Составляю план…'
+    if (task.phase === 'running' && task.mode === 'guide') return 'Готовлю подсказку…'
+  }
   if (voice.live && voice.state === 'listening') return state.busy ? 'Отвечаю, можно перебить' : 'Live · слушаю вас…'
   if (voice.state === 'idle' && voice.wake_word) return `Жду «${state.name}»`
   return voiceStates[voice.state] ?? voiceStates.idle

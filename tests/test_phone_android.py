@@ -90,19 +90,19 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
                 if message["type"] == "played":
                     played.append(message["utterance"])
                     if message["utterance"] == 1:
-                        # Подсказка на телефоне должна обновиться через pong без переподключения.
+                        # Сохранённое на ПК изменение сразу обновляет подсказку на телефоне.
                         cfg.llm.auto_screen = False
                         host.refresh_screen()
                 control(message)
-                if message["type"] == "stop" and message["id"] == 6:
+                if message["type"] == "stop" and message["id"] == 8:
                     threading.Thread(target=restart, daemon=True).start()
 
             monkeypatch.setattr(session, "control", record_playback)
 
             def audio(turn: int, pcm: bytes) -> None:
                 counter[turn] = counter.get(turn, 0) + 1
-                if counter[turn] == 3 and turn in (1, 2, 3, 4, 5):
-                    utterance = {1: 5212, 2: 5211, 3: 5214, 4: 5217, 5: 5215}[turn]
+                if counter[turn] == 3 and turn in (1, 2, 3, 4, 5, 6, 7):
+                    utterance = {1: 5212, 2: 5211, 3: 5214, 4: 5217, 5: 5215, 6: 5214, 7: 5211}[turn]
                     for part in blocks(np.concatenate([speech(utterance, 736), silence(850)])):
                         receive(turn, part.tobytes())
                 else:
@@ -137,8 +137,8 @@ def test_android_wifi_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
             timeout=930,
         )
         assert "OK (1 test)" in result.stdout, result.stdout + result.stderr
-        assert all(counter[turn] >= 3 for turn in (1, 2, 3, 4, 5))
-        assert played == [1, 2, 3, 4]
+        assert all(counter[turn] >= 3 for turn in (1, 2, 3, 4, 5, 6, 7))
+        assert played == [1, 2, 3, 4, 5, 6, 7]
         assert windows.invocations == [(1001, "Сохранить"), (1002, "Не сохранять")]
         assert parts == [0, 1]
         assert len(calls) == 1 and calls[0]["input"] == "Сейчас 12:00"

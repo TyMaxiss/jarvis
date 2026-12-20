@@ -208,6 +208,13 @@ class SettingsStore:
 
         return self._write(change)
 
+    def set_live_mode(self, mode: str) -> AppConfig:
+        """Выбор на главной странице хранится отдельно от черновика настроек."""
+        def change(data: CommentedMap) -> None:
+            _section(data, "voice")["live_mode"] = mode
+
+        return self._write(change)
+
     def set_phone_address(self, address: str) -> AppConfig:
         """Адрес успешно запущенного сервера. Пустая строка отключает восстановление."""
 

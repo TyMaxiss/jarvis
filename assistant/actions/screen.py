@@ -106,6 +106,10 @@ class Element:
     name: str
     rect: Rect  # физические пиксели экрана
     enabled: bool = True
+    focused: bool = False
+    password: bool = False
+    automation_id: str = ""
+    state: str = ""
 
     def spoken(self) -> str:
         """«кнопку «Сохранить»» — для ответа пользователю."""
@@ -318,6 +322,10 @@ class Screen:
         self._shot: Shot | None = None
         self._image: bytes | None = None
 
+    @property
+    def desktop(self) -> Desktop:
+        return self._desktop
+
     def _clear(self) -> None:
         with self._lock:
             self._shot = self._image = None
@@ -444,6 +452,11 @@ UIA_CONTROL_TYPE = 30003
 UIA_NAME = 30005
 UIA_IS_ENABLED = 30010
 UIA_IS_OFFSCREEN = 30022
+UIA_HAS_KEYBOARD_FOCUS = 30008
+UIA_AUTOMATION_ID = 30011
+UIA_IS_PASSWORD = 30019
+UIA_SELECTION_ITEM_IS_SELECTED = 30079
+UIA_TOGGLE_STATE = 30086
 UIA_INVOKE_PATTERN = 10000
 UIA_EXPAND_COLLAPSE_PATTERN = 10005
 UIA_SELECTION_ITEM_PATTERN = 10010
@@ -510,6 +523,11 @@ class WindowsDesktop:
     def visible_elements(self, hwnd: int) -> list[Element]:
         return self._call(lambda uia: [e for e, _ in uia.elements(hwnd)], "Не удалось прочитать окно вовремя")
 
+    def live_elements(self, hwnd: int) -> list[Element]:
+        return self._call(
+            lambda uia: [e for e, _ in uia.elements(hwnd, details=True)], "Окно не ответило вовремя"
+        )
+
     def look(self, hwnd: int) -> tuple[Rect, Image.Image, list[Element]]:
         """Монитор окна, его снимок и видимые элементы окна."""
 
@@ -557,26 +575,66 @@ class WindowsDesktop:
             # Например, «Сохранить» открыло модальное «Сохранить как». Не нажимаем повторно.
             return started.is_set()
 
-    def press(self, hwnd: int, choose: Callable[[list[Element]], Element]) -> tuple[Element, str]:
+    def press(
+        self, hwnd: int, choose: Callable[[list[Element]], Element], *,
+        guard: Callable[[], None] | None = None,
+    ) -> tuple[Element, str]:
         """Находит элемент (choose выбирает из видимых) и нажимает его."""
         chosen: list[Element] = []
         pressing = threading.Event()
+        expired = threading.Event()
+
+        def check() -> None:
+            if expired.is_set():
+                raise _Late("Истекло время нажатия")
+            if guard:
+                guard()
 
         def work(uia: _Uia) -> tuple[Element, str]:
-            pairs = uia.elements(hwnd)
+            pairs = uia.elements(hwnd, details=guard is not None)
             element = choose([e for e, _ in pairs])
             chosen.append(element)
             native = next(item for e, item in pairs if e is element)
-            return element, uia.press(native, element, hwnd, pressing)
+            return element, uia.press(native, element, hwnd, pressing, check, guarded=guard is not None)
 
         try:
             return self._call(work, "Окно не ответило вовремя", started=pressing)
         except _Late:
+            expired.set()
             # Кнопка открыла модальное окно: метод нажатия вернётся, только когда его закроют.
             if pressing.is_set() and chosen:
                 log.info("Нажатие %s ещё не вернулось — считаю, что оно выполнено", chosen[0])
                 return chosen[0], "invoke"
             raise
+
+    def point_input(
+        self, hwnd: int, point: tuple[int, int], guard: Callable[[], None], *,
+        double: bool = False, wheel: int = 0, horizontal: bool = False,
+    ) -> None:
+        """Для Live проверяем принадлежность точки окну в физических координатах монитора."""
+        expired = threading.Event()
+
+        def check() -> None:
+            guard()
+            if expired.is_set():
+                raise _Late("Истекло время ввода")
+            _check_point(hwnd, *point)
+
+        def work(_: _Uia) -> None:
+            if not wheel:
+                _mouse_click(*point, "left", double, guard=check)
+                return
+            winapi.wait_modifiers_released()
+            check()
+            if not winapi.api().SetCursorPos(*point):
+                raise ActionError("Не удалось навести курсор")
+            check()
+            winapi.send_inputs([winapi.wheel_event(wheel, horizontal=horizontal)])
+
+        try:
+            self._call(work, "Указатель не ответил вовремя", with_uia=False)
+        finally:
+            expired.set()
 
     def click(self, x: int, y: int, button: str, double: bool) -> None:
         """Щелчок мышью в точке экрана (физические пиксели)."""
@@ -681,13 +739,21 @@ class _Uia:
         self.automation = None
         self.module = None
 
-    def elements(self, hwnd: int, *, full_names: bool = False) -> list[tuple[Element, Any]]:
+    def elements(
+        self, hwnd: int, *, full_names: bool = False, details: bool = False,
+    ) -> list[tuple[Element, Any]]:
         """Видимые элементы окна (представление «элементы управления») с их объектами COM."""
         automation = self.automation
         root = automation.ElementFromHandle(hwnd)
         cache = automation.CreateCacheRequest()
         for prop in (UIA_NAME, UIA_CONTROL_TYPE, UIA_BOUNDING_RECTANGLE, UIA_IS_ENABLED, UIA_IS_OFFSCREEN):
             cache.AddProperty(prop)
+        if details:
+            for prop in (
+                UIA_HAS_KEYBOARD_FOCUS, UIA_AUTOMATION_ID, UIA_IS_PASSWORD,
+                UIA_SELECTION_ITEM_IS_SELECTED, UIA_TOGGLE_STATE,
+            ):
+                cache.AddProperty(prop)
         condition = automation.CreateAndCondition(
             automation.ControlViewCondition, automation.CreatePropertyCondition(UIA_IS_OFFSCREEN, False)
         )
@@ -696,17 +762,35 @@ class _Uia:
         for index in range(found.Length):
             item = found.GetElement(index)
             box = item.CachedBoundingRectangle
-            name = item.CachedName or ""
+            kind = CONTROL_TYPES.get(item.CachedControlType, "Custom")
+            password = details and bool(item.CachedIsPassword)
+            name = "Поле пароля" if password else item.CachedName or ""
+            state = ""
+            if details and kind == "CheckBox":
+                value = item.GetCachedPropertyValue(UIA_TOGGLE_STATE)
+                if isinstance(value, int):
+                    state = {0: "выкл", 1: "вкл", 2: "частично"}.get(value, "")
+            if details and kind in ("RadioButton", "ListItem", "TabItem", "TreeItem"):
+                selected = item.GetCachedPropertyValue(UIA_SELECTION_ITEM_IS_SELECTED)
+                if isinstance(selected, (bool, int)) and selected:
+                    state = "выбрано"
             element = Element(
-                kind=CONTROL_TYPES.get(item.CachedControlType, "Custom"),
+                kind=kind,
                 name=name if full_names else clean_name(name),
                 rect=Rect(box.left, box.top, box.right, box.bottom),
                 enabled=bool(item.CachedIsEnabled),
+                focused=details and bool(item.CachedHasKeyboardFocus),
+                password=password,
+                automation_id=(item.CachedAutomationId or "") if details else "",
+                state=state,
             )
             result.append((element, item))
         return result
 
-    def press(self, native: Any, element: Element, hwnd: int, pressing: threading.Event) -> str:
+    def press(
+        self, native: Any, element: Element, hwnd: int, pressing: threading.Event,
+        check: Callable[[], None], *, guarded: bool,
+    ) -> str:
         """Нажимает элемент подходящим способом; pressing — нажатие начато.
 
         Обычно — Invoke; флажок переключается (Toggle), вкладка и переключатель выбираются
@@ -735,6 +819,13 @@ class _Uia:
             if not unknown:
                 continue
             pattern = unknown.QueryInterface(interface)
+            if guarded and (not native.CurrentIsEnabled or clean_name(native.CurrentName) != element.name):
+                raise ActionError("Элемент изменился перед нажатием")
+            collapsed = (
+                pattern_id == UIA_EXPAND_COLLAPSE_PATTERN
+                and pattern.CurrentExpandCollapseState == EXPAND_STATE_COLLAPSED
+            )
+            check()
             pressing.set()
             if pattern_id == UIA_INVOKE_PATTERN:
                 pattern.Invoke()
@@ -745,16 +836,22 @@ class _Uia:
             if pattern_id == UIA_SELECTION_ITEM_PATTERN:
                 pattern.Select()
                 return "select"
-            if pattern.CurrentExpandCollapseState == EXPAND_STATE_COLLAPSED:
+            if collapsed:
                 pattern.Expand()
                 return "expand"
             pattern.Collapse()
             return "collapse"
         # Ни одного способа UI Automation: щелчок мышью по середине элемента.
-        if winapi.api().GetForegroundWindow() != hwnd:
+        if not guarded and winapi.api().GetForegroundWindow() != hwnd:
             winapi.activate_window(hwnd)
+
+        def ready() -> None:
+            check()
+            if guarded:
+                _check_point(hwnd, *element.rect.center)
+
+        _mouse_click(*element.rect.center, "left", False, guard=ready)
         pressing.set()
-        _mouse_click(*element.rect.center, "left", False)
         return "click"
 
 
@@ -787,8 +884,26 @@ def _monitor_of(hwnd: int) -> Rect:
     return Rect(box.left, box.top, box.right, box.bottom)
 
 
-def _mouse_click(x: int, y: int, button: str, double: bool) -> None:
+def _check_point(hwnd: int, x: int, y: int) -> None:
+    user = winapi.api()
+    box = wintypes.RECT()
+    hit = user.WindowFromPoint(wintypes.POINT(x, y))
+    if not (
+        user.GetWindowRect(hwnd, ctypes.byref(box))
+        and box.left <= x < box.right and box.top <= y < box.bottom
+        and hit and user.GetAncestor(hit, 2) == hwnd  # GA_ROOT
+    ):
+        raise ActionError("Точка вне окна или перекрыта другим окном")
+
+
+def _mouse_click(
+    x: int, y: int, button: str, double: bool, *, guard: Callable[[], None] | None = None,
+) -> None:
     winapi.wait_modifiers_released()
+    if guard:
+        guard()
     if not winapi.api().SetCursorPos(x, y):
         raise ActionError(f"Не удалось переместить курсор в точку {x}, {y}")
+    if guard:
+        guard()
     winapi.send_inputs(winapi.mouse_button_events(button, double=double))

@@ -1,7 +1,7 @@
 {
-  "version": "0.11.4",
-  "draft": "https://api.github.com/repos/TyMaxiss/jarvis/releases/488190703",
-  "blob": "0d382ae2ebf0328d149499b8055ce5fce2edcdf1",
+  "version": "0.12.0",
+  "draft": "https://api.github.com/repos/TyMaxiss/jarvis/releases/490116576",
+  "blob": "26b1336e2fe078b9520f0131821c8c4e3f348475",
   "reuse": [
     [
       706,
@@ -32,9 +32,9 @@
       "assets/piper/espeak-ng-data/ru_dict"
     ],
     [
-      496622,
+      496621,
       "assets/piper/ru_RU-dmitri-medium.onnx"
     ]
   ],
-  "sha256": "e9d34fff63f0dedb72b2e975be6f03ac5dfcd0eb7c4eabc1894fe4ed930d8c8d"
+  "sha256": "0a3d7f5818bad23d8b4b0ccbbc9e9f61312647832ac786652bca11a265927ec2"
 }

@@ -47,6 +47,7 @@ from assistant.audio.capture import BLOCK_MS, BLOCK_SIZE, SAMPLE_RATE, AudioSour
 from assistant.audio.echo import EchoGuard
 from assistant.audio.vad import SegmentEvent, SpeechSegmenter
 from assistant.audio.wakeword import SpotResult
+from assistant.live.task import LiveSession, LiveTask
 from assistant.nlu.names import skeleton
 from assistant.nlu.normalize import Normalizer, basic_clean
 from assistant.nlu.stop import STOP_PHRASES, is_stop_phrase
@@ -242,6 +243,7 @@ class VoiceLoop:
         dictation: Dictator | None = None,
         on_barge: Callable[[], None] | None = None,
         on_live_start: Callable[[], None] | None = None,
+        live_session: LiveSession | None = None,
     ) -> None:
         self._source = source
         self._vad = vad
@@ -254,6 +256,8 @@ class VoiceLoop:
         self._playback_text = ""
         self._on_barge = on_barge
         self._on_live_start = on_live_start
+        self._session = live_session
+        self._steering: LiveTask | None = None
         self._spotter = spotter
         self._stt = stt
         self._draft: tuple[np.ndarray, Future[Transcript]] | None = None
@@ -490,7 +494,7 @@ class VoiceLoop:
             self._playback_text = (
                 playing.text if playing is not None else getattr(self._speech, "playing_text", "")
             )
-        if not working and self.state is VoiceState.CAPTURING and self._segmenter.in_speech:
+        if self.state is VoiceState.CAPTURING and self._segmenter.in_speech:
             # Whisper может работать, пока Vosk проверяет «стоп» и обновляет слова на экране.
             self._recognize_ahead()
         if self._stop_spotter is not None:
@@ -506,19 +510,55 @@ class VoiceLoop:
                 self._dictate(block)
             elif self._segmenter.speech_ms >= self._segmenter.settings.min_speech_ms:
                 # Один шумовой всплеск не прерывает ответ. Сохраняем и первые ~200 мс речи.
-                if working and self._on_barge is not None:
+                task = self._session.current if self._session else None
+                if task and task.begin_speech():
+                    # Не теряем очередь шагов, пока Whisper отличает «пауза» от уточнения.
+                    self._steering = task
+                elif working and self._on_barge is not None:
                     self._on_barge()
                 if working or speaking:
                     self._speech.stop()
-                if working:
+                if working and not self._steering:
                     return True
                 self._begin_capture()
+        elif self._steering and event in (SegmentEvent.END, SegmentEvent.DISCARD):
+            return self._finish_steering(working, event)
         elif not working:
             if event is SegmentEvent.END:
                 self._process(self._segmenter.segment_audio, "listen")
             elif self._clock_ms >= self._deadline_ms:
                 self._enter_idle()
         return False
+
+    def _finish_steering(self, working: bool, event: SegmentEvent) -> bool:
+        """Та же запись и те же параметры Whisper, что у обычной фразы Live."""
+        task, self._steering = self._steering, None
+        assert task is not None
+        try:
+            if event == SegmentEvent.END and task.active:
+                self._set_state(VoiceState.PROCESSING)
+                self._report("recognizing")
+                text = self._transcribe(self._segmenter.segment_audio, "listen").text
+                if self._stop_requested.is_set() or not task.active:
+                    return True
+                normalized = self._normalizer.normalize(text)
+                if normalized and not self._is_echo(text):
+                    if is_stop_phrase(normalized) or normalized in _LIVE_END:
+                        self._stop_heard(text)
+                        self._enter_idle()
+                        return True
+                    self._report("recognized", text)
+                    task.end_speech(text, normalized=normalized)
+            return False
+        except Exception:
+            task.control("stop")
+            raise
+        finally:
+            task.end_speech("")
+            self._reset_audio_state()
+            if self._live and not self._stop_requested.is_set():
+                self._deadline_ms = self._clock_ms + self._listen_window_ms
+                self._set_state(VoiceState.PROCESSING if working else VoiceState.LISTENING)
 
     def _idle_block(self, block: np.ndarray, event: SegmentEvent) -> None:
         """Ожидание имени: Vosk получает только звук, в котором есть речь.
@@ -718,6 +758,9 @@ class VoiceLoop:
             self._status.voice_status(kind, detail)
 
     def _reset_audio_state(self) -> None:
+        if self._steering is not None:
+            self._steering.end_speech("")
+            self._steering = None
         self._drop_draft()
         self._vad.reset()
         self._segmenter.reset()
@@ -995,6 +1038,10 @@ class VoiceLoop:
                     stopped = self._stop_block(block, over_speech=self._speech.speaking)
             else:
                 worker.join(timeout=0.01)
+        if self._steering:
+            # Если задача успела закончиться, незаконченная фраза станет обычной репликой.
+            self._steering.end_speech("")
+            self._steering = None
         return stopped
 
     def _mic_borrowed(self) -> bool:

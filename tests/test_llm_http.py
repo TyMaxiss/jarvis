@@ -48,6 +48,8 @@ class Provider:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.headers: list[dict[str, str]] = []
+        self.tool = "open_app"
+        self.arguments = {"name": "Телеграм"}
         provider = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -56,12 +58,12 @@ class Provider:
                 provider.requests.append(json.loads(self.rfile.read(length)))
                 provider.headers.append({k.lower(): v for k, v in self.headers.items()})
                 if len(provider.requests) == 1:
-                    args = json.dumps({"name": "Телеграм"}, ensure_ascii=False)
+                    args = json.dumps(provider.arguments, ensure_ascii=False)
                     body = sse(
                         [
                             delta_chunk({"role": "assistant", "content": None, "tool_calls": [
                                 {"index": 0, "id": "call_1", "type": "function",
-                                 "function": {"name": "open_app", "arguments": args[:5]}}]}),
+                                 "function": {"name": provider.tool, "arguments": args[:5]}}]}),
                             delta_chunk({"tool_calls": [{"index": 0, "function": {"arguments": args[5:]}}]}),
                             delta_chunk({}, finish="tool_calls"),
                         ]
@@ -160,3 +162,41 @@ def test_agent_over_http(
         "tool_call_id": "call_1",
         "content": "Открываю Телеграм",
     }
+
+
+def test_live_plan_roundtrip_and_replan_over_http(
+    provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from assistant.actions.screen import Screen
+    from assistant.main import make_agent
+    from tests.test_live_plan import FIRST, SECOND, TWO, World
+
+    monkeypatch.setenv("JARVIS_LOCAL_STUB_KEY", "local-test-only")
+    provider.tool = "run_plan"
+    provider.arguments = {**TWO, "done": False}
+    settings = LlmConfig.model_validate(
+        {
+            "profile": "local",
+            "profiles": {
+                "local": {
+                    "base_url": provider.url,
+                    "model": "test-model",
+                    "api_key_env": "JARVIS_LOCAL_STUB_KEY",
+                    "vision": True,
+                }
+            },
+        }
+    )
+    w = World()
+    agent = make_agent(settings, w.executor, w.speaker, "джарвис", Screen(w.desktop))
+    result = agent.run("Включи сетку", live=True, task=w.task)
+    assert result.ok and w.desktop.pressed == [FIRST, SECOND] and w.desktop.frames == 2
+    first, second = provider.requests
+    names = {tool["function"]["name"] for tool in first["tools"]}
+    assert "run_plan" in names and not names.intersection({"click_screen", "click_ui_element", "hotkey"})
+    before, initial = first["messages"][1]["content"]
+    after, current = second["messages"][1]["content"]
+    assert "«Сетка» выкл" in before["text"] and "«Сетка» вкл" in after["text"]
+    assert initial != current and json.dumps(second).count("data:image/") == 1
+    assert second["messages"][-1]["tool_call_id"] == "call_1"
+    assert second["messages"][-2]["tool_calls"][0]["function"]["name"] == "run_plan"

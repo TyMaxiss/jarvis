@@ -1070,3 +1070,38 @@ def test_live_update_timeout_uses_elapsed_silence() -> None:
     h.loop.handle_events()
     h.loop.feed(silence(32))
     assert not h.loop.live
+
+
+@pytest.mark.parametrize("words,phase", [
+    ("Пауза.", "paused"), ("Продолжай.", "running"), ("Дальше.", "running"),
+    ("Лучше двадцать, а не тридцать.", "steer"), ("Стоп.", "stop"),
+])
+def test_control_in_flight_keeps_full_whisper_recording(words: str, phase: str) -> None:
+    from assistant.live.task import LiveSession
+
+    h = Harness(silence(500), reply=None)
+    h.stt.script = {5380: words}
+    session = LiveSession()
+    h.loop._session = session
+    h.loop._start_live()
+    h.loop._set_state(VoiceState.PROCESSING)
+    task = session.begin("once", threading.Event(), h.speech.say)
+    task.present(["Открыть файл"])
+    if words == "Продолжай.":
+        task.control("pause")
+    if words == "Дальше.":
+        task.index = 1
+        task._guiding = True
+    h.loop._on_stop = lambda: task.control("stop")
+    for block in blocks(np.concatenate([silence(400), speech(5380, 736), silence(850)])):
+        if h.loop._live_block(block, False, working=True):
+            break
+    assert h.stt.calls == [5380] and h.stt.speech_ms == [736] and h.stt.beams == [1]
+    assert not h.barged.is_set() and not h.handled
+    if phase == "steer":
+        assert task.cancel.is_set() and task.finish(False) == words
+    elif phase == "stop":
+        assert not h.loop.live and task.cancel.is_set()
+    else:
+        assert task.snapshot()["phase"] == phase and task.active
+        assert not task._hearing

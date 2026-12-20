@@ -26,6 +26,8 @@ export function reduce(state: AppState | null, event: AssistantEvent): AppState 
   if (event.type === 'state') return event.payload
   if (!state) return state
   switch (event.type) {
+    case 'live_task':
+      return { ...state, live_task: event.payload }
     case 'voice':
       return { ...state, voice: { ...state.voice, state: event.payload.state } }
     case 'voice_progress':

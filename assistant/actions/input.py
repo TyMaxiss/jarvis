@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -81,12 +82,14 @@ def parse_hotkey(keys: str) -> list[int]:
     return [parse_key(part) for part in parts]
 
 
-def press_hotkey(keys: str) -> None:
+def press_hotkey(keys: str, *, guard: Callable[[], None] | None = None) -> None:
     """Нажимает сочетание: клавиши зажимаются по порядку и отпускаются в обратном."""
     codes = parse_hotkey(keys)
     winapi.wait_modifiers_released()
     events = [winapi.key_event(vk, up=False) for vk in codes]
     events += [winapi.key_event(vk, up=True) for vk in reversed(codes)]
+    if guard:
+        guard()
     winapi.send_inputs(events)
 
 
@@ -116,11 +119,13 @@ def text_events(text: str) -> list[winapi.INPUT]:
     return events
 
 
-def type_unicode(text: str, chunk: int = 64) -> None:
+def type_unicode(text: str, chunk: int = 64, *, guard: Callable[[], None] | None = None) -> None:
     """Печатает текст в активное окно порциями (некоторые программы теряют быстрый ввод)."""
     winapi.wait_modifiers_released()
     events = text_events(text)
     for start in range(0, len(events), chunk):
+        if guard:
+            guard()
         winapi.send_inputs(events[start : start + chunk])
         time.sleep(0.01)
 

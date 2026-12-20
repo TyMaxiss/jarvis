@@ -36,6 +36,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
     private Microphone mic;
     private Speech speech;
     private OrbView orb;
+    private LiveControls tasks;
     private AlertDialog confirmation;
     private String question = "";
     private int turn, phase;
@@ -52,6 +53,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         super.onCreate(state);
         setContentView(R.layout.main);
         orb = findViewById(R.id.orb);
+        tasks = new LiveControls(this, this::render);
         store = new PairStore(this);
         muted = getPreferences(MODE_PRIVATE).getBoolean("muted", false);
         speech = new Speech(this, this::render);
@@ -218,6 +220,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         ready = false;
         active = stopping = false;
         turn = 0;
+        tasks.connect(null, false);
         closeMic();
         dismissQuestion();
         speech.stop();
@@ -258,6 +261,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         }
         retryDelay = 2000;
         ready = true;
+        tasks.connect(source, message.optBoolean("live_controls", false));
         label(R.id.computer, message.optString("computer", getString(R.string.linked)));
         ((ScrollView) findViewById(R.id.scroll)).scrollTo(0, 0);
         render();
@@ -266,6 +270,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
     private void mode(boolean nextLive) {
         if (active || stopping || speech.speaking()) return;
         live = nextLive;
+        tasks.reset();
         chooseMode();
         render();
     }
@@ -281,6 +286,10 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
     }
 
     private void listen() {
+        if (live && !tasks.available()) {
+            error(getString(R.string.mode_update));
+            return;
+        }
         turn++;
         active = true;
         heard = false;
@@ -289,13 +298,13 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         visible(R.id.transcript, false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         render();
-        link.send("listen", "id", turn, "mode", live ? "live" : "once",
-                "voice_live", true, "save_choices", true);
+        tasks.listen(turn, live);
     }
 
     private void stop() {
         if (!active && !speech.speaking()) return;
         stopping = active;
+        tasks.reset();
         closeMic();
         speech.stop();
         dismissQuestion();
@@ -367,6 +376,9 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
                 phase = R.string.listen;
                 openMic();
                 break;
+            case "live_task":
+                if (active && live) tasks.update(msg.optJSONObject("task"));
+                break;
             case "capturing":
                 phase = R.string.capture;
                 break;
@@ -400,9 +412,11 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
                 showReply(text);
                 break;
             case "confirm":
+                tasks.closeEditor();
                 confirm(msg.optString("question"), text);
                 break;
             case "save":
+                tasks.closeEditor();
                 askToSave(msg.optString("question"), text);
                 break;
             case "confirmed":
@@ -416,6 +430,7 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
                     error(getString(R.string.nothing_heard));
                 }
                 active = stopping = false;
+                tasks.reset();
                 closeMic();
                 dismissQuestion();
                 break;
@@ -537,10 +552,12 @@ public final class MainActivity extends Activity implements Link.Listener, Micro
         boolean running = active || speech.speaking();
         if (!running) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         orb.running(running);
-        orb.setEnabled(!stopping);
+        tasks.render(live, running);
+        orb.setEnabled(!stopping && (running || !live || tasks.available()));
         findViewById(R.id.once).setEnabled(!running);
         findViewById(R.id.live).setEnabled(!running);
         int state = !active ? R.string.start : phase;
+        if (live && state == R.string.working) state = tasks.workingLabel();
         if (speech.speaking()) state = R.string.speaking;
         if (stopping) state = R.string.stopping;
         label(R.id.state, getString(state));

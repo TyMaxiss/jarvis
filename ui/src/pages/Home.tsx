@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Badge, Button, Card, CardTitle, IconButton, Keys, ProgressBar, Slider, cx } from '../components/ui'
+import { LivePanel } from '../components/LivePanel'
 import { call } from '../lib/bridge'
 import { countdown, durationText, formatMs, isListening, momentText, plural, screenHint, voiceLabel } from '../lib/format'
 import type { AlarmItem, AppState, RecentItem } from '../lib/types'
@@ -108,7 +109,7 @@ function Hero({ state }: { state: AppState }) {
             icon={voice.paused ? <Play size={15} /> : <Pause size={15} />}
             onClick={() => void call('voice_pause', !voice.paused)}
           >
-            {voice.paused ? 'Продолжить' : 'Пауза'}
+            {voice.paused ? 'Продолжить' : voice.live ? 'Пауза микрофона' : 'Пауза'}
           </Button>
         )}
       </div>
@@ -140,6 +141,7 @@ function Hero({ state }: { state: AppState }) {
           </Button>
         </div>
       )}
+      {(voice.enabled || state.live_task.origin === 'phone') && <LivePanel task={state.live_task} live={voice.live} dryRun={state.dry_run} />}
     </Card>
   )
 }

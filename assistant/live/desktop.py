@@ -1,0 +1,229 @@
+"""Кадр Live живёт только до следующего планирования. Номера относятся к этому кадру."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from assistant.actions import winapi
+from assistant.actions.registry import ActionError
+from assistant.actions.screen import (
+    MAX_ELEMENTS,
+    Desktop,
+    Element,
+    Screen,
+    Shot,
+    WindowsDesktop,
+    _jpeg,
+    clean_name,
+    worth_listing,
+)
+from assistant.live.plan import Step
+
+if TYPE_CHECKING:
+    from PIL import Image
+
+_CHANGED = "Окно изменилось. Нужен свежий экран."
+_MISSING = "Элемент исчез, изменился или неоднозначен. Нужен свежий список."
+
+
+def _label(element: Element) -> str:
+    return "Поле пароля" if element.password else clean_name(element.name) or f"Без имени ({element.kind})"
+
+
+def _identity(window: winapi.WindowInfo) -> tuple[int, int, str]:
+    return window.hwnd, window.pid, window.class_name
+
+
+def _read(desktop: Desktop, hwnd: int) -> list[Element]:
+    if not hwnd:
+        return []
+    if isinstance(desktop, WindowsDesktop):
+        return desktop.live_elements(hwnd)
+    return desktop.visible_elements(hwnd)
+
+
+def _line(element: Element) -> str:
+    status = " ".join(
+        word
+        for word in (
+            element.state,
+            "фокус" if element.focused else "",
+            "" if element.enabled else "недоступно",
+        )
+        if word
+    )
+    return f"{element.kind} «{_label(element)}»" + (f" {status}" if status else "")
+
+
+@dataclass(frozen=True)
+class Tree:
+    window: winapi.WindowInfo
+    elements: list[Element]
+
+    def count(self, text: str) -> int:
+        """Проверяем содержимое окна, а не инструкцию модели, номера, роли или координаты."""
+        needle = " ".join(text.casefold().split())
+        values = [self.window.title]
+        values.extend(
+            f"{element.name} {element.state}"
+            for element in self.elements
+            if not element.password and not element.rect.empty
+        )
+        return sum(needle in " ".join(value.casefold().split()) for value in values)
+
+    def changes(self, before: Tree) -> bool:
+        return self.window != before.window or self.elements != before.elements
+
+
+@dataclass(frozen=True)
+class Frame:
+    desktop: Desktop
+    seen: Tree
+    visible: list[Element]
+    shot: Shot | None
+    image: Image.Image | None
+    jpeg: bytes | None
+
+    @classmethod
+    def read(cls, screen: Screen, vision: bool) -> Frame:
+        desktop = screen.desktop
+        window = desktop.target_window()
+        elements = _read(desktop, window.hwnd)
+        visible = [e for e in elements if worth_listing(e) or e.focused][:MAX_ELEMENTS]
+        shot = image = jpeg = None
+        if vision:
+            monitor, image = desktop.screenshot(window.hwnd)
+            shot, jpeg = _jpeg(monitor, image)
+        if _identity(desktop.target_window()) != _identity(window):
+            raise ActionError(_CHANGED)
+        return cls(desktop, Tree(window, elements), visible, shot, image, jpeg)
+
+    @property
+    def window(self) -> winapi.WindowInfo:
+        return self.seen.window
+
+    @property
+    def available(self) -> bool:
+        return bool(self.window.hwnd and self.window.pid and self.window.process)
+
+    def report(self) -> str:
+        caption = (
+            f"Окно «{clean_name(self.window.title)}», app={self.window.process}"
+            if self.available
+            else ("Активная программа не определена. Откройте или выберите окно.")
+        )
+        if self.shot:
+            caption += f". Снимок монитора {self.shot.width}×{self.shot.height}."
+        lines = [caption]
+        for i, element in enumerate(self.visible, 1):
+            line = f"{i}. {_line(element)}"
+            if self.shot:
+                x, y = element.rect.center
+                area = self.shot.monitor
+                if area.left <= x < area.right and area.top <= y < area.bottom:
+                    line += f" {self.shot.to_shot(x, y)}"
+            lines.append(line)
+        return "\n".join(lines)
+
+    def current(self) -> Tree:
+        """Только локальный обход. Смена окна запрещает продолжать старый план."""
+        current = self.desktop.target_window()
+        if not self.available or _identity(current) != _identity(self.window):
+            raise ActionError(_CHANGED)
+        elements = _read(self.desktop, current.hwnd)
+        if _identity(self.desktop.target_window()) != _identity(current):
+            raise ActionError(_CHANGED)
+        return Tree(current, elements)
+
+    def focus(self) -> None:
+        """Возврат из панели самого Джарвиса допустим, переключение из другой программы — нет."""
+        if not isinstance(self.desktop, WindowsDesktop):
+            return
+        user = winapi.api()
+        hwnd = user.GetForegroundWindow()
+        if (
+            hwnd and hwnd != self.window.hwnd and winapi.window_pid(hwnd) in winapi.own_process_tree()
+            and _identity(self.desktop.target_window()) == _identity(self.window)
+        ):
+            winapi.activate_window(self.window.hwnd)
+        self.guard()
+
+    def guard(self) -> None:
+        """Быстрая проверка прямо перед отправкой ввода, в том числе из потока COM."""
+        if isinstance(self.desktop, WindowsDesktop):
+            user = winapi.api()
+            hwnd = self.window.hwnd
+            if (
+                user.GetForegroundWindow() != hwnd
+                or winapi.window_pid(hwnd) != self.window.pid
+                or not user.IsWindowEnabled(hwnd)
+                or user.IsIconic(hwnd)
+            ):
+                raise ActionError(_CHANGED)
+        elif _identity(self.desktop.target_window()) != _identity(self.window):
+            raise ActionError(_CHANGED)
+
+    def target(self, step: Step) -> Element | None:
+        if step.element is not None:
+            if step.element > len(self.visible):
+                raise ActionError("Такого номера нет в списке")
+            element = self.visible[step.element - 1]
+            if _label(element) != step.label.strip() or not element.enabled or element.rect.empty:
+                raise ActionError("Номер, подпись или доступность элемента не совпадают")
+            if element.password:
+                raise ActionError("Поле пароля заполняет только пользователь")
+            return element
+        if step.at is not None:
+            x, y = step.at
+            if not self.shot or x >= self.shot.width or y >= self.shot.height:
+                raise ActionError("Координаты вне снимка или снимка нет")
+        return None
+
+    def point(self, step: Step, target: Element | None) -> tuple[int, int]:
+        if target:
+            return target.rect.center
+        if not self.shot or step.at is None:
+            raise ActionError("Нет точки на снимке")
+        return self.shot.to_screen(*step.at)
+
+    def region(self, step: Step, *, original: bool = False) -> Image.Image:
+        if not self.shot or self.image is None:
+            raise ActionError("Нет снимка для проверки точки")
+        image = self.image
+        if not original:
+            monitor, image = self.desktop.screenshot(self.window.hwnd)
+            if monitor != self.shot.monitor or image.size != self.image.size:
+                raise ActionError("Монитор или масштаб изменился")
+        x, y = self.point(step, None)
+        x, y = x - self.shot.monitor.left, y - self.shot.monitor.top
+        return image.crop((x - 30, y - 20, x + 30, y + 20)).convert("RGB")
+
+
+def changed_region(a: Image.Image, b: Image.Image) -> bool:
+    from PIL import ImageChops
+
+    # Игнорируем мигание отдельных пикселей и шум рендеринга шрифта.
+    counts = ImageChops.difference(a, b).convert("L").histogram()
+    return sum(counts[20:]) >= 0.025 * a.width * a.height
+
+
+def locate(elements: list[Element], original: Element) -> Element:
+    """Номер может сместиться. Ищем тот же элемент, без нечёткого поиска или слепого щелчка."""
+    matches = [
+        e
+        for e in elements
+        if e.kind == original.kind
+        and e.name == original.name
+        and e.automation_id == original.automation_id
+        and e.enabled
+        and not e.password
+        and e.state == original.state
+        and not e.rect.empty
+    ]
+    if len(matches) == 1 and original.automation_id:
+        return matches[0]
+    anchored = [e for e in matches if e.rect == original.rect]
+    if len(anchored) != 1:
+        raise ActionError(_MISSING)
+    return anchored[0]

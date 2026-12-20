@@ -122,6 +122,16 @@ class Api:
         self._controller.voice_live(bool(enabled))
 
     @_logged
+    def live_mode(self, mode: str) -> bool:
+        return self._window == "main" and self._controller.live_mode(mode)
+
+    @_logged
+    def live_control(self, request: str, action: str, index: int = 0, text: str = "") -> bool:
+        if not isinstance(text, str) or type(index) is not int:
+            return False
+        return self._controller.live_control(request, action, index, text)
+
+    @_logged
     def voice_stop(self) -> None:
         self._controller.voice_stop(from_overlay=self._window == "overlay")
 

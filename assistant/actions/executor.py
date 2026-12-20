@@ -14,10 +14,15 @@ from pydantic import BaseModel
 
 from assistant.actions.registry import Action, ActionError, ActionRegistry
 from assistant.journal import ActionJournal
+from assistant.live.risk import NAVIGATION_TOOLS, sensitive, step_title
+from assistant.live.task import LiveTask, Mode
 from assistant.safety.confirm import Confirmer
 from assistant.safety.policy import SafetyPolicy, Verdict
 
 log = logging.getLogger(__name__)
+
+_INPUT = {"click_ui_element", "click_screen", "mouse_click", "type_text", "hotkey", "scroll"}
+_ON_DESKTOP = _INPUT | NAVIGATION_TOOLS
 
 
 class StepStatus(StrEnum):
@@ -133,6 +138,10 @@ class ActionExecutor:
         on_step: Callable[[int, int, StepResult], None] | None = None,
         request: str | None = None,
         cancel: threading.Event | None = None,
+        live: LiveTask | None = None,
+        live_index: int | None = None,
+        mandatory: bool = False,
+        ready: Callable[[], None] | None = None,
     ) -> RunResult:
         """Выполняет шаги по порядку; при первой ошибке останавливается.
 
@@ -152,6 +161,10 @@ class ActionExecutor:
             on_step: вызывается после каждого шага с его номером, числом шагов и итогом.
             request: id фразы, к которой относятся шаги (для журнала и Истории).
             cancel: после остановки не запрашивать подтверждение и не начинать следующие шаги.
+            live: состояние задачи. План и подсказки никогда не вызывают функцию действия.
+            live_index: номер одного шага из уже показанного плана.
+            mandatory: нельзя пропустить вопрос с привязанного телефона.
+            ready: перепроверить цель непосредственно перед вводом, в том числе после вопроса.
         """
         context = {"source": source, "command_id": command_id, "phrase": phrase, "request": request}
         approver = confirmer or self.confirmer
@@ -172,8 +185,27 @@ class ActionExecutor:
 
         if cancel is not None and cancel.is_set():
             return RunResult([], StepStatus.CANCELLED)
-        needs_confirm = require_confirm or any(d.verdict is Verdict.CONFIRM for d in decisions)
-        if needs_confirm and not self.dry_run:
+        demonstrating = live is not None and live.mode != Mode.ACT
+        start = 0
+        if live is not None:
+            guarded = live_index is not None or any(s.action.name in _ON_DESKTOP for s in planned)
+            if not live.checkpoint(hands_off=guarded):
+                return RunResult([], StepStatus.CANCELLED)
+            if live_index is None:
+                start = live.present(
+                    [step_title(s.action.name, s.action.description, s.args_dict()) for s in planned]
+                )
+            else:
+                start = live_index - 1
+            mandatory |= any(
+                sensitive(s.action.name, s.args_dict())
+                or (s.action.name == "write_file" and d.verdict is Verdict.CONFIRM)
+                for s, d in zip(planned, decisions, strict=True)
+            )
+            if live_index is not None and not live.step(live_index):
+                return RunResult([], StepStatus.CANCELLED)
+        needs_confirm = mandatory or require_confirm or any(d.verdict is Verdict.CONFIRM for d in decisions)
+        if needs_confirm and not self.dry_run and not demonstrating:
             reasons = {d.reason for d in decisions if d.reason}
             text = question or "Выполнить: " + "; ".join(s.action.description for s in planned)
             if reasons:
@@ -187,20 +219,48 @@ class ActionExecutor:
                     else f"{required} {text}"
                 )
                 ask = approver.confirm
+            elif mandatory:
+                ask = approver.confirm
             else:
                 ask = getattr(approver, "confirm_optional", approver.confirm)
-            if not ask(text):
+            while True:
+                if live and not live.checkpoint():
+                    return RunResult([], StepStatus.CANCELLED)
+                revision = live.revision if live else 0
+                before = time.monotonic()
+                confirmed = ask(text)
+                if live is not None:
+                    live.waited += time.monotonic() - before
+                if not live or not live.active or revision == live.revision:
+                    break
+                # Пауза снимает вопрос. После продолжения нужно новое подтверждение.
+            if not confirmed:
                 log.info("Пользователь не подтвердил: %s", text)
                 for step in planned:
                     self._journal(step, StepStatus.CANCELLED, "не подтверждено", 0.0, context)
                 return RunResult([], StepStatus.CANCELLED)
+            if live is not None:
+                live.input_finished()
 
         result = RunResult()
         for number, step in enumerate(planned, start=1):
+            if live is not None and live_index is None and (
+                not live.checkpoint(hands_off=step.action.name in _ON_DESKTOP)
+                or not live.step(start + number)
+            ):
+                result.status = StepStatus.CANCELLED
+                break
             if cancel is not None and cancel.is_set():
                 result.status = StepStatus.CANCELLED
                 break
-            step_result = self._run_step(step, context)
+            if demonstrating and live is not None:
+                title = live.titles[start + number - 1]
+                step_result = StepResult(step.action.name, {}, StepStatus.DRY_RUN, title, 0)
+                self._journal(step, StepStatus.DRY_RUN, title, 0, context)
+            else:
+                step_result = self._run_step(step, context, ready=ready, live=live)
+                if live is not None and step_result.ok and step.action.name in _INPUT:
+                    live.input_finished()
             result.steps.append(step_result)
             if on_step is not None:
                 on_step(number, len(planned), step_result)
@@ -208,10 +268,13 @@ class ActionExecutor:
                 result.status = step_result.status
                 break
         else:
-            result.status = StepStatus.DRY_RUN if self.dry_run else StepStatus.DONE
+            result.status = StepStatus.DRY_RUN if self.dry_run or demonstrating else StepStatus.DONE
         return result
 
-    def _run_step(self, step: PlannedStep, context: dict[str, Any]) -> StepResult:
+    def _run_step(
+        self, step: PlannedStep, context: dict[str, Any], *, ready: Callable[[], None] | None = None,
+        live: LiveTask | None = None,
+    ) -> StepResult:
         """Выполняет один шаг (или имитирует его в dry-run) и пишет журнал."""
         if self.dry_run:
             text = f"[dry-run] {step.describe()}"
@@ -221,8 +284,17 @@ class ActionExecutor:
 
         started = time.perf_counter()
         try:
-            text = step.action.run(step.args)
-            status = StepStatus.DONE
+            if ready is not None:
+                ready()
+            if live is not None and ready is None and step.action.name == "wait":
+                # Для обычного инструмента и локального сценария тоже не блокируем «Стоп» на минуту.
+                seconds = step.args_dict()["seconds"]
+                complete = live.delay(seconds)
+                text = f"Подождал {seconds:g} с" if complete else "Ожидание остановлено"
+                status = StepStatus.DONE if complete else StepStatus.CANCELLED
+            else:
+                text = step.action.run(step.args)
+                status = StepStatus.DONE
         except ActionError as exc:
             text, status = str(exc), StepStatus.FAILED
             log.warning("Действие %s не выполнено: %s", step.describe(), text)

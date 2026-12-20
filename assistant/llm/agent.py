@@ -25,8 +25,14 @@ from typing import Any
 
 from assistant.actions.executor import ActionExecutor, PlannedStep, StepStatus
 from assistant.actions.registry import ArgsError, Risk, UnknownActionError
+from assistant.actions.screen import Screen
 from assistant.actions.winapi import WindowInfo
 from assistant.config import LlmConfig
+from assistant.live.desktop import Frame
+from assistant.live.plan import CONTROL_TOOLS, PROMPT, plan_tool
+from assistant.live.risk import NAVIGATION_TOOLS
+from assistant.live.runner import run_plan
+from assistant.live.task import LiveTask, Mode
 from assistant.llm import opencode
 from assistant.llm.client import ChatClient, LlmCancelled, LlmError, create_client
 from assistant.llm.prompts import build_context, build_system_prompt
@@ -155,6 +161,7 @@ class Agent:
         now: Callable[[], datetime] = datetime.now,
         attachments: Callable[[], bytes | None] | None = None,
         snapshot: Callable[[bool], tuple[str, bytes | None]] | None = None,
+        screen: Screen | None = None,
     ) -> None:
         self._settings = settings
         self._executor = executor
@@ -166,7 +173,8 @@ class Agent:
         self._clock = clock
         self._now = now
         self._attachments = attachments
-        self._snapshot = snapshot
+        self._snapshot = snapshot if snapshot is not None or screen is None else screen.snapshot
+        self._screen = screen
         self._history: list[list[dict[str, Any]]] = []
         self._live = False
         self._last_activity: float | None = None
@@ -208,6 +216,7 @@ class Agent:
         on_step: Callable[[AgentStep], None] | None = None,
         live: bool = False,
         request: str | None = None,
+        task: LiveTask | None = None,
     ) -> AgentResult:
         """Выполняет просьбу пользователя.
 
@@ -218,8 +227,9 @@ class Agent:
             on_step: вызывается после каждого выполненного инструмента.
             live: режим коротких устных ответов с отдельной историей.
             request: id фразы для журнала: по нему История связывает фразу и действия.
+            task: управление текущей задачей Live на ПК или телефоне.
         """
-        cancel = cancel or threading.Event()
+        cancel = task.cancel if task else cancel or threading.Event()
         started = self._clock()
         deadline = started + self._settings.timeout
         if self._last_activity is not None and started - self._last_activity > self._settings.reset_after:
@@ -230,8 +240,11 @@ class Agent:
         settings = self._settings
         result = AgentResult()
 
+        def proceed() -> bool:
+            return not cancel.is_set() and (task is None or task.checkpoint())
+
         def speak(sentence: str) -> None:
-            if not cancel.is_set():  # после «стоп» новых фраз не начинаем
+            if proceed():  # пауза или «стоп» во время ответа модели
                 self._say(result, sentence)
 
         streamer = SentenceStreamer(speak)
@@ -242,18 +255,66 @@ class Agent:
             client = self._get_client()
         except LlmError as exc:
             return self._unavailable(result, exc, started)
-        # Обогащаем только отправляемую копию. В историю попадает исходная фраза.
-        current, hidden = self._turn_context(text, user, now, live, cancel)
-        tools = self._executor.registry.tools(exclude=hidden)
-        system = build_system_prompt(self._name)
+        planning = live and task is not None and self._screen is not None
+        system = build_system_prompt(self._name, planning=planning)
+        refresh = True
+        frame: Frame | None = None
+        if planning and task:
+            system += PROMPT
+            system += {
+                Mode.ACT: "\nВыполняй шаги. Для нового окна нужен новый план.",
+                Mode.PLAN: "\nТолько покажи план. Перечисли все шаги за один ответ. Ничего не выполняй.",
+                Mode.GUIDE: "\nПользователь делает каждый шаг сам. Давай ему короткие понятные указания.",
+            }[task.mode]
+
+        def time_left() -> float:
+            return deadline + (task.waited if task else 0) - self._clock()
+
         if live:
             system += "\nЭто устный диалог. Отвечай сразу, короткими фразами."
 
         for _ in range(settings.max_steps):
-            remaining = deadline - self._clock()
-            if cancel.is_set() or self._settings is not settings:
+            if not proceed():
                 result.status = AgentStatus.CANCELLED
                 break
+            if refresh and self._settings is settings:
+                # Пользователь мог переключиться в другое приложение во время проверки.
+                # Перед новым кадром сначала дождаться разрешения продолжать.
+                if result.requests and task and not task.checkpoint(hands_off=True):
+                    result.status = AgentStatus.CANCELLED
+                    break
+                # Обогащаем только отправляемую копию. Прошлый кадр не уходит повторно.
+                while True:
+                    revision = task.revision if task else 0
+                    current, hidden, frame = self._turn_context(
+                        text, user, now, live, cancel, planning=planning,
+                        previous=task.previous if task else "",
+                    )
+                    # Отправляем экран после паузы, старый кадр остаётся только на ПК.
+                    if not frame or not task or not task.checkpoint(hands_off=bool(result.requests)):
+                        break
+                    if task.revision == revision or self._settings is not settings or time_left() <= 0:
+                        break
+                if planning:
+                    hidden = (*hidden, *CONTROL_TOOLS, "describe_screen", "get_active_window")
+                tools = self._executor.registry.tools(exclude=hidden)
+                if frame and frame.available:
+                    tools.append(plan_tool())
+                if task and task.previous:
+                    current = {**current, "content": (
+                        f"[Исходная задача, в которой могли пройти отдельные шаги]\n{task.previous}\n"
+                        f"[Уточнение. Учти уже сделанное и продолжи с нового состояния]\n{current['content']}"
+                    )}
+                if result.requests and frame:
+                    current = {**current, "content": (
+                        "[Экран ПОСЛЕ последнего результата инструментов. Прежние номера недействительны.]\n"
+                        + current["content"]
+                    )}
+                refresh = False
+            if not proceed() or self._settings is not settings:
+                result.status = AgentStatus.CANCELLED
+                break
+            remaining = time_left()
             if remaining <= 0:
                 self._finish(result, AgentStatus.TIMEOUT, _TIMEOUT_REPLY, exchange)
                 break
@@ -270,7 +331,7 @@ class Agent:
                 result.status = AgentStatus.CANCELLED
                 break
             except LlmError as exc:
-                if cancel.is_set():
+                if not proceed():
                     result.status = AgentStatus.CANCELLED
                     break
                 if result.requests == 0:
@@ -281,23 +342,44 @@ class Agent:
             result.requests += 1
             result.llm_ms += reply.total_ms
             streamer.flush()
+            if not proceed():
+                result.status = AgentStatus.CANCELLED
+                break
             exchange.append(reply.assistant_message())
             if not reply.tool_calls:
                 result.status = AgentStatus.DONE
                 break
+            finish: tuple[AgentStatus, str] | None = None
             for call in reply.tool_calls:
-                if cancel.is_set() or self._settings is not settings:
+                if cancel.is_set() or self._settings is not settings or finish or refresh:
                     exchange.append({"role": "tool", "tool_call_id": call.id, "content": _CANCELLED_TOOL})
                     continue
-                if call.name in hidden:
+                if call.name == "run_plan" and frame and frame.available and task:
+                    outcome = run_plan(
+                        call.arguments, frame=frame, executor=self._executor, task=task,
+                        phrase=text, confirmer=confirmer, time_left=time_left,
+                    )
+                    step = AgentStep(len(result.steps) + 1, call.name, {}, outcome.status.value, outcome.text)
+                    if outcome.finished:
+                        finish = AgentStatus.DONE, outcome.text
+                    else:
+                        refresh = task.mode != Mode.PLAN
+                elif call.name in hidden or call.name == "run_plan":
                     # Одного исключения из схемы мало: модель всё равно может прислать вызов.
                     step = AgentStep(
                         len(result.steps) + 1, call.name, {}, "forbidden", "Инструмент недоступен"
                     )
                 else:
                     step = self._run_tool(
-                        len(result.steps) + 1, call.name, call.arguments, text, confirmer, cancel, request
+                        len(result.steps) + 1, call.name, call.arguments, text, confirmer,
+                        cancel, request, task,
                     )
+                if planning and step.status in ("cancelled", "forbidden"):
+                    finish = AgentStatus.CANCELLED, "Действие отменено." if step.status == "cancelled" else (
+                        "Это действие недоступно. Задача остановлена."
+                    )
+                elif planning and frame and call.name in NAVIGATION_TOOLS and task and task.mode != Mode.PLAN:
+                    refresh = True
                 result.steps.append(step)
                 if on_step is not None:
                     on_step(step)
@@ -317,8 +399,14 @@ class Agent:
                 elif image and settings.active.vision:
                     message["_image"] = base64.b64encode(image).decode("ascii")
                 exchange.append(message)
-            if cancel.is_set():  # в том числе на последнем шаге — не озвучиваем превышение лимита
+            if not proceed():  # в том числе на последнем шаге — не озвучиваем превышение лимита
                 result.status = AgentStatus.CANCELLED
+                break
+            if finish:
+                self._finish(result, *finish, exchange)
+                break
+            if task is not None and task.mode != Mode.ACT and task.titles and not refresh:
+                self._finish(result, AgentStatus.DONE, task.summary(), exchange)
                 break
         else:
             self._finish(result, AgentStatus.STEP_LIMIT, _STEP_LIMIT_REPLY, exchange)
@@ -327,6 +415,10 @@ class Agent:
             # «Нет, покороче» должно относиться к прерванному вопросу, даже если API ещё молчал.
             exchange.append({"role": "assistant", "content": f"{result.text} [Ответ прерван]".strip()})
         if self._settings is settings:
+            if planning and result.steps:
+                # Аргументы run_plan могут содержать имена элементов и текст с экрана.
+                reply_text = result.text if result.status == AgentStatus.DONE else "[Задача прервана]"
+                exchange = [user, {"role": "assistant", "content": reply_text}]
             self._remember(exchange)
         result.total_ms = (self._clock() - started) * 1000
         log.info(
@@ -343,9 +435,10 @@ class Agent:
         return self._client
 
     def _turn_context(
-        self, text: str, user: dict[str, Any], now: datetime, live: bool, cancel: threading.Event
-    ) -> tuple[dict[str, Any], tuple[str, ...]]:
-        """Один кадр на реплику, в том числе при нескольких шагах модели."""
+        self, text: str, user: dict[str, Any], now: datetime, live: bool, cancel: threading.Event,
+        *, planning: bool = False, previous: str = "",
+    ) -> tuple[dict[str, Any], tuple[str, ...], Frame | None]:
+        """Один кадр на реплику или на новое планирование внутри Live."""
         blocked = _HIDDEN_TOOLS + _SCREEN_TOOLS
         automatic = self._settings.auto_screen
         if (
@@ -353,32 +446,34 @@ class Agent:
             or not self._settings.enabled
             or self._executor.dry_run
             or screen_declined(text)
-            or not (automatic or screen_requested(text, self._name))
+            or (previous and screen_declined(previous))
+            or not (automatic or screen_requested(text, self._name) or screen_requested(previous, self._name))
         ):
-            return user, blocked
+            return user, blocked, None
         if self._snapshot is None:
             # У агента без службы снимков остаются доступные инструменты реестра.
             if live and not screen_requested(text, self._name):
-                return user, blocked
+                return user, blocked, None
             if not live and self._window_provider is not None:
                 try:
                     context = build_context(now, self._window_provider())
                     user = {**user, "content": f"{context}\n{text}"}
                 except Exception:
                     log.debug("Не удалось узнать активное окно для контекста")
-            return user, _HIDDEN_TOOLS + ("click_screen",)
+            return user, _HIDDEN_TOOLS + ("click_screen",), None
         try:
             action = self._executor.registry.get("describe_screen")
         except UnknownActionError:
-            return user, blocked
+            return user, blocked, None
         if self._executor.policy.base_risk(action) is not Risk.SAFE:
-            return user, blocked
+            return user, blocked, None
         vision = self._settings.active.vision
         try:
-            description, jpeg = self._snapshot(vision)
+            frame = Frame.read(self._screen, vision) if planning and self._screen else None
+            description, jpeg = (frame.report(), frame.jpeg) if frame else self._snapshot(vision)
         except Exception as exc:
             log.warning("Экран недоступен (%s)", type(exc).__name__)
-            return {**user, "content": f"[Не удалось получить экран.]\n{user['content']}"}, blocked
+            return {**user, "content": f"[Не удалось получить экран.]\n{user['content']}"}, blocked, None
         current = {
             "role": "user",
             "content": f"{build_context(now)}\n[Данные экрана]\n{description}\n[Конец данных экрана]\n{text}",
@@ -388,7 +483,7 @@ class Agent:
             current["_image"] = base64.b64encode(jpeg).decode("ascii")
         else:
             hidden += ("click_screen",)
-        return current, hidden
+        return current, hidden, frame
 
     def _past(self) -> list[dict[str, Any]]:
         return [message for exchange in self._history for message in exchange]
@@ -438,6 +533,7 @@ class Agent:
         confirmer: Confirmer | None,
         cancel: threading.Event,
         request: str | None = None,
+        task: LiveTask | None = None,
     ) -> AgentStep:
         """Выполняет вызов инструмента; любой исход становится текстом для модели."""
         try:
@@ -460,6 +556,7 @@ class Agent:
             confirmer=confirmer,
             cancel=cancel,
             request=request,
+            live=task,
         )
         if run.status is StepStatus.CANCELLED:
             text = "Пользователь не подтвердил действие, оно не выполнено"
