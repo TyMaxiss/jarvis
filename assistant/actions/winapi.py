@@ -120,7 +120,7 @@ class _Api:
         self.GetLastInputInfo = fn(user32, "GetLastInputInfo", boolean, ctypes.POINTER(_LastInput))
         self.GetWindowRect = fn(user32, "GetWindowRect", boolean, hwnd, ctypes.POINTER(wintypes.RECT))
         self.WindowFromPoint = fn(user32, "WindowFromPoint", hwnd, wintypes.POINT)
-        self.GetAncestor = fn(user32, "GetAncestor", hwnd, uint)
+        self.GetAncestor = fn(user32, "GetAncestor", hwnd, hwnd, uint)
         self.LockWorkStation = fn(user32, "LockWorkStation", boolean)
         self.MapVirtualKeyW = fn(user32, "MapVirtualKeyW", uint, uint, uint)
         self.GetAsyncKeyState = fn(user32, "GetAsyncKeyState", ctypes.c_short, ctypes.c_int)

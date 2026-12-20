@@ -581,6 +581,21 @@ class TestScreen:
         wait(lambda: not user32.IsWindow(hints[0]))
         assert not form.clicked and api.GetForegroundWindow() == form.hwnd
 
+    def test_live_point_input_checks_coordinates_before_click(self, form: Form) -> None:
+        from assistant.live.desktop import Frame
+
+        desktop = WindowsDesktop(skip_own=False)
+        frame = while_pumping(lambda: Frame.read(Screen(desktop), vision=False))
+        target = next(e for e in frame.visible if e.name == "Отмена")
+        assert frame.window.hwnd == form.hwnd
+        # Даже с правильным фокусом точка за границами формы недоступна.
+        with pytest.raises(ActionError, match="вне окна"):
+            while_pumping(lambda: desktop.point_input(form.hwnd, (-1, -1), frame.guard))
+        assert not form.clicked
+        while_pumping(lambda: desktop.point_input(form.hwnd, target.rect.center, frame.guard))
+        pump(0.3)
+        assert form.clicked == [Form.CANCEL]
+
     def test_live_plan_checks_native_buttons_and_focus(self, form: Form, registry: ActionRegistry) -> None:
         import json
         from unittest.mock import Mock
