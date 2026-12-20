@@ -30,6 +30,7 @@ from assistant.config import (
     format_validation_error,
     migrate_text,
 )
+from assistant.llm import reasoning
 from assistant.llm.keys import clean_key, format_problem
 from assistant.llm.providers import CUSTOM_KEY_ENV, CUSTOM_PROFILE, CUSTOM_TITLE, provider_info
 from assistant.tts.edge_tts import EDGE_VOICES
@@ -243,7 +244,10 @@ class SettingsStore:
             llm["profile"] = name
             node = _section(llm, "profiles", name)
             for key, value in profile.items():
-                node[key] = value
+                if key == "effort_by_model":
+                    _section(node, key).update(value)
+                else:
+                    node[key] = value
 
         return self._write(change)
 
@@ -413,6 +417,10 @@ def profile_view(name: str, profile: LlmProfile, store: SettingsStore) -> dict[s
         "provider": profile.provider,
         "model": profile.model,
         "models": list(info.models),
+        "efforts": {
+            model: {"value": profile.effort_for(model) or "auto", "choices": list(choices)}
+            for model, choices in reasoning.OPTIONS.get(name, {}).items()
+        },
         "base_url": profile.base_url,
         "base_url_editable": info.base_url_editable,
         "configured": True,

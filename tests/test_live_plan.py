@@ -28,6 +28,7 @@ from assistant.safety.confirm import StaticConfirmer
 from assistant.safety.policy import SafetyPolicy
 from tests.conftest import RecordingSpeaker, wait_until
 from tests.llm_fakes import FakeOpenAI, factory_for, text_reply, tool_reply
+from tests.test_responses import Server, chatgpt, completed
 from tests.test_screen import NOTEPAD, FakeDesktop, element
 
 FIRST = element("CheckBox", "Сетка", 20, 10, state="выкл", automation_id="grid")
@@ -187,6 +188,43 @@ def test_replan_refreshes_once_and_hides_stale_data_from_next_turn() -> None:
     assert w.run("А теперь без экрана?").ok
     history = str(w.fake.requests[-1]["messages"][1:])
     assert "Сетка" not in history and "data:image/" not in history and "Параметры применены" in history
+
+
+@pytest.mark.parametrize("level", [None, "high"])
+def test_terra_effort_applies_to_every_live_plan(level: str | None) -> None:
+    def respond(number: int, task: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            completed(
+                {
+                    "type": "function_call",
+                    "name": "run_plan",
+                    "id": f"fc_{number}",
+                    "call_id": f"call_{number}",
+                    "arguments": json.dumps(task),
+                    "status": "completed",
+                }
+            )
+        ]
+
+    w = World()
+    model = "gpt-6.1-terra"
+    settings = chatgpt(model, effort_by_model={model: level} if level else {})
+    server = Server(
+        respond(1, plan(step(1, "Сетка", "Сетка вкл"))),
+        respond(2, plan(step(2, "Применить", "Готово"), done=True)),
+    )
+    w.agent = Agent(
+        settings,
+        w.executor,
+        w.speaker,
+        screen=Screen(w.desktop),
+        client_factory=lambda: server.client(settings),
+    )
+    assert w.run().ok and w.desktop.pressed == [FIRST, SECOND]
+    assert len(server.requests) == 2
+    for request in server.requests:
+        assert request["model"] == model and request["reasoning"] == {"effort": level or "low"}
+        assert str(request["input"]).count("data:image/") == 1
 
 
 @pytest.mark.parametrize("phrase,automatic", [("без экрана", True), ("Привет", False)])

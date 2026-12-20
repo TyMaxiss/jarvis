@@ -72,6 +72,19 @@ describe('SettingsPage', () => {
     expect((screen.getByLabelText('Ключ API') as HTMLInputElement).value).toBe('')
   })
 
+  it('общая кнопка сохраняет один уровень, он остаётся после открытия настроек', async () => {
+    const chat = { profile: 'openai', model: 'gpt-6.1-terra', base_url: '', key: 'sk-test-1234abcd' }
+    await api.llm_save(chat)
+    await renderPage()
+    fireEvent.change(screen.getByLabelText('Уровень рассуждений'), { target: { value: 'high' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Сохранить' })) })
+    expect(call).toHaveBeenCalledWith('llm_save', { ...chat, key: '', effort: 'high' })
+    cleanup()
+    await renderPage()
+    expect((screen.getByLabelText('Уровень рассуждений') as HTMLSelectElement).value).toBe('high')
+    expect((screen.getByRole('button', { name: 'Сохранить профиль' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('предупреждает о двух разных ключах OpenAI без перезаписи', async () => {
     await renderPage()
     fireEvent.click(screen.getByRole('radio', { name: /ChatGPT/ }))

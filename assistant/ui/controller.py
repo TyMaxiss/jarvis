@@ -26,6 +26,7 @@ from assistant.commands.loader import Command, CommandStore
 from assistant.config import AppConfig, LlmConfig, LlmProfile
 from assistant.frozen import external_launch
 from assistant.history import FILTERS, PAGE, History
+from assistant.llm import reasoning
 from assistant.llm.client import LlmError, resolve_api_key
 from assistant.llm.providers import (
     CUSTOM_KEY_ENV,
@@ -1018,6 +1019,13 @@ class UiController:
             profile = build_profile(llm, name, model, base_url, key_env=custom_key)
         except ValidationError as exc:
             raise SettingsError([_first_error(exc)]) from exc
+        if "effort" in request:
+            choice = request["effort"]
+            if choice not in reasoning.OPTIONS.get(name, {}).get(model, ()):
+                raise SettingsError(["Для этой модели выбран недоступный уровень рассуждений"])
+            profile = profile.model_copy(
+                update={"effort_by_model": {**profile.effort_by_model, model: choice}}
+            )
         return name, profile, with_profile(llm, name, profile), key
 
     def llm_test(self, request: Mapping[str, Any]) -> dict[str, Any]:
@@ -1047,6 +1055,8 @@ class UiController:
             if key:
                 self.store.save_key(profile.api_key_env or CUSTOM_KEY_ENV, key)
             fields: dict[str, Any] = {"model": profile.model}
+            if "effort" in request:
+                fields["effort_by_model"] = {profile.model: profile.effort_by_model[profile.model]}
             if provider_info(name, profile).base_url_editable:
                 fields["base_url"] = profile.base_url
             if name == CUSTOM_PROFILE:

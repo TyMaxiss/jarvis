@@ -97,7 +97,47 @@ def test_new_models_stream_via_responses(model: str) -> None:
     (request,) = server.requests
     assert request["model"] == model and request["stream"] is True and request["store"] is False
     assert request["input"] == [{"role": "user", "content": "расскажи"}]
-    assert not {"messages", "reasoning_effort", "reasoning", "temperature"} & request.keys()
+    assert not {"messages", "reasoning_effort", "temperature", "service_tier"} & request.keys()
+    if model == "gpt-6.1-terra":
+        assert request["reasoning"] == {"effort": "low"}
+    else:
+        assert "reasoning" not in request
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({"effort": None}, "low"),
+        ({"effort": "none"}, "low"),
+        ({"effort": "high"}, "high"),
+        ({"effort": "high", "effort_by_model": {"gpt-6.1-terra": "medium"}}, "medium"),
+        ({"effort_by_model": {"gpt-6.1-terra": "auto"}}, None),
+        ({"effort_by_model": {"gpt-6.3-astra": "max"}}, "low"),
+    ],
+)
+def test_terra_effort_respects_manual_config_and_model_override(
+    options: dict[str, Any], expected: str | None
+) -> None:
+    server = Server(text_events("Да."))
+    server.client(chatgpt("gpt-6.1-terra", **options)).complete([{"role": "user", "content": "Привет"}])
+    (request,) = server.requests
+    if expected is None:
+        assert "reasoning" not in request
+    else:
+        assert request["reasoning"] == {"effort": expected}
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6-sol", "gpt-5.5", "gpt-5.4-mini"])
+def test_opt_in_reasoning_uses_responses_with_tools(model: str) -> None:
+    server = Server(text_events("Да."))
+    tool = {"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}
+    settings = chatgpt(model, effort_by_model={model: "xhigh"})
+    server.client(settings).complete([{"role": "user", "content": "Привет"}], tools=[tool])
+    (request,) = server.requests
+    assert request["reasoning"] == {"effort": "xhigh"}
+    assert request["tools"][0]["name"] == "ping"
+    assert request["store"] is False
+    assert "reasoning_effort" not in request and "service_tier" not in request
 
 
 def test_live_image_is_in_first_user_message_of_responses() -> None:

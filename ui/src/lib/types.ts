@@ -286,6 +286,7 @@ export interface LlmProfileInfo {
   provider: 'openai' | 'anthropic'
   model: string
   models: string[] // рекомендуемые модели
+  efforts?: Record<string, { value: string; choices: string[] }> // уровни рассуждений по моделям
   base_url: string
   base_url_editable: boolean // адрес API можно поменять (свой сервис, Ollama)
   configured: boolean // false — профиля ещё нет в конфиге (свой сервис)
@@ -385,6 +386,7 @@ export interface LlmRequest {
   model: string
   key: string // пусто — оставить сохранённый
   base_url: string // пусто — оставить как есть
+  effort?: string // новое значение для выбранной модели
 }
 
 export interface LlmTestResult {

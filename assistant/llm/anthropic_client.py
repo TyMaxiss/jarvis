@@ -264,8 +264,8 @@ class AnthropicClient:
             request["system"] = system
         if tools:
             request["tools"] = [to_anthropic_tool(tool) for tool in tools]
-        if profile.effort:
-            request["output_config"] = {"effort": profile.effort}
+        if effort := profile.effort_for(profile.model):
+            request["output_config"] = {"effort": effort}
         if profile.extra_body:
             request["extra_body"] = profile.extra_body
         if timeout is not None:

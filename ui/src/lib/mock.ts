@@ -38,7 +38,14 @@ const openCode = {
   key_example: 'oc_sk_…',
 } as const
 
-const profiles: LlmProfileInfo[] = [
+const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+const chatModels = [
+  'gpt-6-luna', 'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra',
+  'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.5', 'gpt-5.4-mini',
+]
+const claudeModels = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+
+const profileDefaults: LlmProfileInfo[] = [
   {
     name: 'deepseek',
     title: 'DeepSeek',
@@ -62,10 +69,12 @@ const profiles: LlmProfileInfo[] = [
     title: 'ChatGPT',
     provider: 'openai',
     model: 'gpt-6-luna',
-    models: [
-      'gpt-6-luna', 'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra',
-      'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.5', 'gpt-5.4-mini',
-    ],
+    models: chatModels,
+    efforts: Object.fromEntries(chatModels.map((model) => {
+      const first = model.startsWith('gpt-6.') || model === 'gpt-6-astra' ? 'auto' : 'none'
+      const choices = [first, ...(model.startsWith('gpt-5') ? levels.slice(0, -1) : levels)]
+      return [model, { value: model === 'gpt-6.1-terra' ? 'low' : first, choices }]
+    })),
     base_url: 'https://api.openai.com/v1',
     base_url_editable: false,
     configured: true,
@@ -83,7 +92,8 @@ const profiles: LlmProfileInfo[] = [
     title: 'Claude',
     provider: 'anthropic',
     model: 'claude-opus-5-5',
-    models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+    models: claudeModels,
+    efforts: Object.fromEntries(claudeModels.map((model) => [model, { value: 'low', choices: levels }])),
     base_url: '',
     base_url_editable: false,
     configured: true,
@@ -372,7 +382,7 @@ function makeSettings(state: AppState): Settings {
       openai: { set: false, hint: '', from_system: false },
       yandex: { set: false, hint: '', from_system: false },
     },
-    llm: { enabled: true, auto_screen: true, profile: state.llm.profile, profiles },
+    llm: { enabled: true, auto_screen: true, profile: state.llm.profile, profiles: structuredClone(profileDefaults) },
     ui: state.ui,
     choices: {
       microphones: [
@@ -434,6 +444,7 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
   }
   const history = makeHistory()
   let settings = makeSettings(state)
+  const profiles = settings.llm.profiles
   let meter: number | undefined
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -522,6 +533,8 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
       const profile = profiles.find((p) => p.name === request.profile)
       if (profile) {
         profile.model = request.model
+        const options = profile.efforts?.[request.model]
+        if (options && request.effort) options.value = request.effort
         profile.configured = true
         if (request.base_url) profile.base_url = request.base_url
         if (request.key) {

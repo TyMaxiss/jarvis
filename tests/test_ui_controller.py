@@ -432,6 +432,53 @@ def test_llm_save_stores_key_and_switches_agent(world: SimpleNamespace) -> None:
     assert world.controller.state()["llm"]["ready"]
 
 
+def test_effort_change_applies_without_restart_and_is_saved_per_model(world: SimpleNamespace) -> None:
+    controller = world.controller
+    terra = {"profile": "openai", "model": "gpt-6.1-terra"}
+    astra = {"profile": "openai", "model": "gpt-6.3-astra"}
+    assert controller.llm_save({**terra, "key": "sk-test-openai-1234567890"})["ok"]
+    assert world.pipeline.agent.settings.active.effort_for(terra["model"]) == "low"
+    result = controller.llm_save({**terra, "effort": "high"})
+    assert result["ok"] and not result["restart"]
+    assert world.pipeline.agent.reconfigured[-1].active.effort_for(terra["model"]) == "high"
+    assert controller.llm_save({**astra, "effort": "max"})["ok"]
+    assert controller.llm_save(terra)["ok"]
+    # Перечитываем с диска в новом контроллере.
+    restarted = world.new_controller()
+    openai = next(p for p in restarted.settings()["llm"]["profiles"] if p["name"] == "openai")
+    assert openai["model"] == terra["model"]
+    assert openai["efforts"][terra["model"]]["value"] == "high"
+    assert openai["efforts"][astra["model"]]["value"] == "max"
+    assert openai["efforts"]["gpt-6-luna"]["value"] == "none"
+    assert restarted.llm_save({**terra, "effort": "auto"})["ok"]
+    profile = world.settings.load().llm.active
+    assert profile.effort_for(terra["model"]) is None and profile.effort_for(astra["model"]) == "max"
+    assert profile.effort == "none"
+
+
+@pytest.mark.parametrize(
+    ("name", "model", "effort"),
+    [
+        ("openai", "gpt-6.1-terra", "none"),
+        ("openai", "gpt-6.1-terra", None),
+        ("openai", "gpt-6.1-terra", ["low"]),
+        ("openai", "gpt-5.4-mini", "max"),
+        ("openai", "unknown", "low"),
+        ("anthropic", "claude-opus-5-5", "none"),
+        ("deepseek", "gpt-6.1-terra", "high"),
+    ],
+)
+def test_invalid_effort_never_tests_or_saves_key(
+    world: SimpleNamespace, name: str, model: str, effort: Any
+) -> None:
+    request = {"profile": name, "model": model, "effort": effort, "key": "sk-test-openai-1234567890"}
+    before = world.config_path.read_bytes()
+    assert "уровень рассуждений" in world.controller.llm_test(request)["error"]
+    result = world.controller.llm_save(request)
+    assert not result["ok"] and "уровень рассуждений" in result["errors"][0]
+    assert not world.env_path.exists() and world.config_path.read_bytes() == before
+
+
 def test_llm_save_custom_service(world: SimpleNamespace) -> None:
     request = {"profile": "custom", "model": "local-model", "key": "", "base_url": "http://localhost:1234/v1"}
     assert world.controller.llm_save(request)["ok"]
@@ -470,11 +517,18 @@ def test_llm_test_uses_typed_key_without_saving(
         return CheckResult(True, "Готово", 812.6)
 
     monkeypatch.setattr(controller_module, "check_connection", fake_check)
-    request = {"profile": "anthropic", "model": "claude-haiku-5-5", "key": "sk-ant-test-1234567890"}
+    request = {
+        "profile": "anthropic",
+        "model": "claude-haiku-5-5",
+        "key": "sk-ant-test-1234567890",
+        "effort": "high",
+    }
     assert world.controller.llm_test(request) == {"ok": True, "text": "Готово", "ms": 813, "error": ""}
     settings, key = seen[0]
     assert settings.profile == "anthropic" and settings.active.model == "claude-haiku-5-5"
     assert key == "sk-ant-test-1234567890"
+    assert settings.active.effort_for(settings.active.model) == "high"
+    assert not world.controller.config.llm.profiles["anthropic"].effort_by_model
     assert not world.env_path.exists() and world.settings.load().llm.profile == "deepseek"
 
 

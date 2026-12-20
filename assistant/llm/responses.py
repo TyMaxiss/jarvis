@@ -66,10 +66,8 @@ def response_params(
         params["tools"] = [{"type": "function", **tool["function"], "strict": False} for tool in tools]
     if profile.max_tokens is not None:
         params["max_output_tokens"] = profile.max_tokens
-    # В прежних config.yaml у ChatGPT стоит none. Не все новые модели умеют отключать
-    # рассуждения, поэтому в этом случае оставляем выбор уровня самой модели.
-    if profile.effort not in (None, "none"):
-        params["reasoning"] = {"effort": profile.effort}
+    if effort := profile.effort_for(profile.model):
+        params["reasoning"] = {"effort": effort}
     return params
 
 

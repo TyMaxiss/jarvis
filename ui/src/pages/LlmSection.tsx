@@ -9,6 +9,15 @@ import { formatMs } from '../lib/format'
 import type { LlmProfileInfo, LlmRequest, Settings } from '../lib/types'
 
 const OTHER_MODEL = '__other__'
+const effortNames: Record<string, string> = {
+  auto: 'Авто (выбирает модель)',
+  none: 'Без рассуждений (none)',
+  low: 'Низкий (low)',
+  medium: 'Средний (medium)',
+  high: 'Высокий (high)',
+  xhigh: 'Очень высокий (xhigh)',
+  max: 'Максимальный (max)',
+}
 const openCodeNames: Record<string, string> = {
   'deepseek-v4.1-flash-fast': 'DeepSeek V4.1 Flash 1214 Fast',
   'deepseek-v4.1-flash-ultra-fast': 'DeepSeek V4.1 Flash 1214 Ultra Fast',
@@ -21,6 +30,7 @@ interface Draft {
   key: string
   base_url: string
   otherModel: boolean // модель вводится вручную
+  efforts?: Record<string, string>
 }
 
 type Status =
@@ -91,9 +101,14 @@ export function LlmSection({
     setStatus({ kind: 'idle' })
   }
 
+  const model = draft.model.trim()
+  const levels = profile.models.includes(model) ? profile.efforts?.[model] : undefined
+  const effort = levels && (draft.efforts?.[model] ?? levels.value)
+  const effortChanged = effort !== levels?.value
   const request = (): LlmRequest => ({
     profile: profile.name,
-    model: draft.model.trim(),
+    model,
+    ...(effortChanged ? { effort } : {}),
     key: draft.key.trim(),
     base_url: profile.base_url_editable ? draft.base_url.trim() : '',
   })
@@ -104,7 +119,8 @@ export function LlmSection({
   const active = profile.name === llm.profile
   const dirty =
     !active ||
-    draft.model.trim() !== profile.model ||
+    model !== profile.model ||
+    effortChanged ||
     draft.key.trim() !== '' ||
     (profile.base_url_editable && draft.base_url.trim() !== profile.base_url)
 
@@ -289,6 +305,7 @@ export function LlmSection({
               <TextInput
                 aria-label="Модель"
                 className="flex-1"
+                disabled={busy}
                 placeholder="Название модели"
                 spellCheck={false}
                 value={draft.model}
@@ -298,6 +315,7 @@ export function LlmSection({
               <select
                 aria-label="Модель"
                 className={cx(inputClass, 'flex-1 cursor-pointer')}
+                disabled={busy}
                 value={draft.model || OTHER_MODEL}
                 onChange={(event) =>
                   event.target.value === OTHER_MODEL
@@ -330,7 +348,7 @@ export function LlmSection({
               </select>
             )}
             {manual && known.length > 0 && (
-              <Button variant="ghost" onClick={() => setDraft({ otherModel: false, model: profile.model })}>
+              <Button disabled={busy} variant="ghost" onClick={() => setDraft({ otherModel: false, model: profile.model })}>
                 Из списка
               </Button>
             )}
@@ -351,6 +369,32 @@ export function LlmSection({
             </p>
           )}
         </div>
+
+        {levels && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3.5">
+            <div className="min-w-52 flex-1">
+              <label htmlFor="reasoning-effort" className="text-[13.5px]">Уровень рассуждений</label>
+              <p id="reasoning-hint" className="mt-0.5 text-[12.5px] leading-snug text-muted">
+                Для Live попробуйте low. На более высоких уровнях ответ может занять больше времени и стоить дороже.
+              </p>
+            </div>
+            <select
+              id="reasoning-effort"
+              aria-describedby="reasoning-hint"
+              className={cx(inputClass, 'min-w-52 cursor-pointer')}
+              disabled={busy}
+              value={effort}
+              onChange={(event) => setDraft({ efforts: { ...draft.efforts, [model]: event.target.value } })}
+            >
+              {!levels.choices.includes(levels.value) && (
+                <option value={levels.value}>{effortNames[levels.value] ?? levels.value} (из config.yaml)</option>
+              )}
+              {levels.choices.map((level) => (
+                <option key={level} value={level}>{effortNames[level] ?? level}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <Button

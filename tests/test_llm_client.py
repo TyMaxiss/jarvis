@@ -218,10 +218,22 @@ def test_key_typed_in_settings_is_used_before_saving(monkeypatch: pytest.MonkeyP
     assert fake.client_kwargs["api_key"] == "sk-new-key-1234567890"
 
 
-def test_openai_compatible_service_keeps_chat_completions_for_same_model_name() -> None:
-    client, fake = make([text_reply("Да.")], profile="ollama", profiles={"ollama": {"model": "gpt-6-astra"}})
+@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6.1-terra"])
+def test_openai_compatible_service_keeps_chat_completions_for_same_model_name(model: str) -> None:
+    client, fake = make([text_reply("Да.")], profile="ollama", profiles={"ollama": {"model": model}})
     client.complete([{"role": "user", "content": "привет"}])
     assert fake.requests[0]["messages"] == [{"role": "user", "content": "привет"}]
+    assert "reasoning_effort" not in fake.requests[0]
+    assert fake.requests[0]["extra_body"] == {"reasoning_effort": "none"}
+
+
+def test_chatgpt_can_return_to_no_reasoning(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-openai-key-123456")
+    overrides = {"gpt-6.1-terra": "high", "gpt-6-luna": "none"}
+    profile = {"effort": "high", "effort_by_model": overrides}
+    client, fake = make([text_reply("Да.")], profile="openai", profiles={"openai": profile})
+    client.complete([{"role": "user", "content": "привет"}])
+    assert fake.requests[0]["reasoning_effort"] == "none"
 
 
 def test_claude_has_no_effort_none() -> None:

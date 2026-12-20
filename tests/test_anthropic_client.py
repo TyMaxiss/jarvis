@@ -75,6 +75,16 @@ def test_live_image_is_in_first_user_message_of_claude() -> None:
     ]
 
 
+def test_effort_for_selected_claude_model() -> None:
+    client, fake = make(
+        [reply(text("Да."))],
+        model="claude-sonnet-5-5",
+        effort_by_model={"claude-opus-5-5": "max", "claude-sonnet-5-5": "medium"},
+    )
+    client.complete([{"role": "user", "content": "Привет"}], tools=[TOOL])
+    assert fake.requests[0]["output_config"] == {"effort": "medium"}
+
+
 def test_request_follows_claude_rules() -> None:
     client, fake = make([reply(text("Готово."))])
     client.complete(

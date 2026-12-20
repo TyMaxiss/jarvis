@@ -31,7 +31,7 @@ from uuid import uuid4
 
 from assistant import __version__
 from assistant.config import LlmConfig, LlmProfile
-from assistant.llm import opencode
+from assistant.llm import opencode, reasoning
 from assistant.llm.keys import rejected_key_message, server_message
 
 log = logging.getLogger(__name__)
@@ -367,10 +367,15 @@ class LlmClient:
         if self._catalog and self.profile.model.endswith("-free"):
             raise LlmError(opencode.FREE_NOTICE)
         request: dict[str, Any] = {"model": self.profile.model, "stream": True}
-        # У OpenAI Astra и GPT-6.1+ вызывают инструменты через Responses. Остальные
-        # OpenAI-совместимые сервисы могут поддерживать только Chat Completions.
+        # Для инструментов с рассуждениями нужен Responses. Сохраняем Chat Completions
+        # для прежнего режима none и для сторонних OpenAI-совместимых сервисов.
+        model = self.profile.model
         chatgpt = self.profile_name == "openai" or uses_completion_tokens(self.profile)
-        if chatgpt and self.profile.model.startswith(("gpt-6-astra", "gpt-6.")):
+        effort = self.profile.effort_for(model) if chatgpt else self.profile.effort
+        if chatgpt and (
+            reasoning.requires_responses(model)
+            or (model in reasoning.OPENAI and effort not in (None, "none"))
+        ):
             from assistant.llm.responses import read_response, response_params
 
             create, read = self._client.responses.create, read_response
@@ -380,8 +385,8 @@ class LlmClient:
             request["messages"] = public_messages(messages)
             if self.profile.temperature is not None:
                 request["temperature"] = self.profile.temperature
-            if self.profile.effort is not None:
-                request["reasoning_effort"] = self.profile.effort
+            if effort is not None:
+                request["reasoning_effort"] = effort
             if self.profile.max_tokens is not None:
                 limit = "max_completion_tokens" if uses_completion_tokens(self.profile) else "max_tokens"
                 request[limit] = self.profile.max_tokens

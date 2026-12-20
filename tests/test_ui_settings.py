@@ -179,6 +179,33 @@ def test_profiles_view_order_keys_and_custom(settings: SettingsStore, environ: d
     assert custom == {**custom, "configured": False, "key_env": CUSTOM_KEY_ENV, "key_optional": True}
 
 
+def test_existing_terra_profile_gets_low_without_rewriting_config(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "llm:\n  profile: openai\n  profiles:\n    openai:\n      model: gpt-6.1-terra\n      effort: none\n",
+        encoding="utf-8",
+    )
+    before = path.read_bytes()
+    store = SettingsStore(path, tmp_path / ".env", environ={})
+    view = {p["name"]: p for p in llm_profiles_view(store.load(), store)}
+    choices = view["openai"]["efforts"]
+    assert choices["gpt-6.1-terra"] == {
+        "value": "low",
+        "choices": ["auto", "low", "medium", "high", "xhigh", "max"],
+    }
+    assert choices["gpt-6.2-sol"]["value"] == "auto"
+    assert "max" not in choices["gpt-5.5"]["choices"]
+    assert view["anthropic"]["efforts"]["claude-sonnet-5-5"]["value"] == "low"
+    assert not any(v.get("efforts") for name, v in view.items() if name not in ("openai", "anthropic"))
+    assert path.read_bytes() == before
+
+
+def test_effort_overrides_are_validated_before_writing(settings: SettingsStore) -> None:
+    with pytest.raises(SettingsError, match="уровень рассуждений"):
+        settings.update_llm("openai", {"effort_by_model": {"gpt-5.5": "max"}})
+    assert not settings.load().llm.profiles["openai"].effort_by_model
+
+
 def test_upgrade_defaults_and_profile_change_keep_screen_preference(tmp_path: Path) -> None:
     config = tmp_path / "config.yaml"
     config.write_text("general:\n  name: джарвис\nllm:\n  profile: openai\n", encoding="utf-8")

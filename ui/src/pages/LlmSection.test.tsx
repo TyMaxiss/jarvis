@@ -93,6 +93,53 @@ describe('LlmSection', () => {
   })
 })
 
+describe('Уровень рассуждений', () => {
+  const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  const effort = () => screen.getByLabelText('Уровень рассуждений') as HTMLSelectElement
+
+  it('показывает уровни только поддерживаемых моделей и сохраняет черновики раздельно', () => {
+    renderSection()
+    expect(screen.queryByLabelText('Уровень рассуждений')).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: /ChatGPT/ }))
+    expect(effort().value).toBe('none')
+    change('Модель', 'gpt-6.1-terra')
+    expect(effort().value).toBe('low')
+    expect(Array.from(effort().options, (option) => option.value)).toEqual(['auto', 'low', 'medium', 'high', 'xhigh', 'max'])
+    change('Уровень рассуждений', 'max')
+    change('Модель', 'gpt-6.3-astra')
+    expect(effort().value).toBe('auto')
+    change('Модель', 'gpt-5.4-mini')
+    expect(screen.queryByRole('option', { name: /Максимальный/ })).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: /Claude/ }))
+    expect(effort().value).toBe('low')
+    expect(screen.queryByRole('option', { name: /Без рассуждений/ })).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: /ChatGPT/ }))
+    change('Модель', 'gpt-6.1-terra')
+    expect(effort().value).toBe('max')
+    change('Модель', '__other__')
+    change('Модель', 'custom-model')
+    expect(screen.queryByLabelText('Уровень рассуждений')).toBeNull()
+  })
+
+  it('при изменении одного уровня и проверяет, и сохраняет выбранное значение', async () => {
+    settings.llm.profile = 'openai'
+    const chat = settings.llm.profiles.find((item) => item.name === 'openai')!
+    chat.key_set = true
+    chat.model = 'gpt-6.1-terra'
+    const saved = structuredClone(settings)
+    call.mockResolvedValueOnce({ ok: true, ms: 310 }).mockResolvedValueOnce({ ok: true, settings: saved })
+    renderSection()
+    const save = screen.getByRole('button', { name: 'Сохранить профиль' }) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    change('Уровень рассуждений', 'medium')
+    expect(save.disabled).toBe(false)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Проверить' })))
+    await act(async () => fireEvent.click(save))
+    const request = { profile: 'openai', model: chat.model, effort: 'medium', key: '', base_url: '' }
+    expect(call.mock.calls).toEqual([['llm_test', request], ['llm_save', request]])
+  })
+})
+
 describe('missingField', () => {
   it('Ollama без ключа готова, если есть адрес и модель', () => {
     const ollama = settings.llm.profiles.find((p) => p.name === 'ollama')!

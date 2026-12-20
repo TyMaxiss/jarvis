@@ -22,7 +22,7 @@ from pydantic import (
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from assistant.llm import opencode
+from assistant.llm import opencode, reasoning
 
 log = logging.getLogger(__name__)
 
@@ -251,12 +251,15 @@ class LlmProfile(_Section):
         None, ge=0, le=2, description="Не задана — не передаётся: часть моделей её не принимает"
     )
     max_tokens: int | None = Field(None, ge=1, description="Предел длины ответа; для Claude — 16000")
-    effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = Field(
+    effort: reasoning.Effort | None = Field(
         None,
         description=(
             "Сколько модели думать перед ответом. В Chat Completions none отключает рассуждения, "
-            "в Responses API оставляет уровень по умолчанию. У Claude быстрее всего low."
+            "в Responses API оставляет уровень по умолчанию (для Terra — low)."
         ),
+    )
+    effort_by_model: dict[str, reasoning.Choice] = Field(
+        default_factory=dict, description="Выбор для конкретных моделей имеет приоритет над effort профиля"
     )
     fallbacks: bool = Field(
         True, description="Claude: если модель откажется отвечать, повторить на рекомендованной запасной"
@@ -265,12 +268,25 @@ class LlmProfile(_Section):
         default_factory=dict, description="Дополнительные поля запроса, например отключение рассуждений"
     )
 
+    def effort_for(self, model: str) -> reasoning.Effort | None:
+        """Уровень для запроса и интерфейса, в том числе для старых config.yaml."""
+        if model in self.effort_by_model:
+            choice = self.effort_by_model[model]
+            return None if choice == "auto" else choice
+        # Прежнее none в профиле ChatGPT означало пропуск параметра в Responses.
+        if self.effort in (None, "none") and reasoning.requires_responses(model):
+            return "low" if model == "gpt-6.1-terra" else None
+        return self.effort
+
     @model_validator(mode="after")
-    def _base_url_for_openai(self) -> LlmProfile:
+    def _validate_profile(self) -> LlmProfile:
         if self.provider == "openai" and not self.base_url:
             raise ValueError("для провайдера openai нужен base_url — адрес OpenAI-совместимого API")
         if self.provider == "anthropic" and self.effort in ("none", "minimal"):
             raise ValueError(f"у Claude нет effort {self.effort}: используйте значения от low до max")
+        for model, choice in self.effort_by_model.items():
+            if choice not in reasoning.OPTIONS[self.provider].get(model, ()):
+                raise ValueError(f"модель {model} не поддерживает уровень рассуждений {choice}")
         return self
 
 
@@ -293,7 +309,7 @@ DEFAULT_LLM_PROFILES: dict[str, dict[str, Any]] = {
         "api_key_env": "OPENAI_API_KEY",
         "vision": True,
         # В Chat Completions инструменты требуют reasoning_effort "none".
-        # Для Responses API в этом случае оставляем уровень модели по умолчанию.
+        # Для Responses API уровень по умолчанию выбирает effort_for().
         "effort": "none",
     },
     "anthropic": {

@@ -312,12 +312,15 @@ def test_interface_with_real_python(
     assert results["go"] == "deepseek-v4.1-flash-fast"
     assert results["paid"] == "deepseek-v4.1-flash-ultra-fast"
     assert results["live"] and not results["afterStop"] and results["liveModes"] == "act"
-    # Две проверки связи с инструментом — через Chat Completions и через Responses.
-    check, astra = fake_openai.requests
+    # Кнопка «Проверить» использует выбранный уровень, включая ещё не сохранённые изменения.
+    check, terra, astra, changed = fake_openai.requests
     assert fake_openai.headers[0]["authorization"] == f"Bearer {KEY}"
     assert check["model"] == "gpt-6-luna" and check["reasoning_effort"] == "none"
     assert check["tools"][0]["function"]["name"] == "ping"
     assert results["check"].startswith("Работает: ответ за")
+    assert results["lunaLevel"] == "none" and results["terraLevel"] == "low"
+    assert terra["model"] == "gpt-6.1-terra" and terra["reasoning"] == {"effort": "low"}
+    assert results["astraLevel"] == "auto" and "reasoning" not in astra
     assert astra["model"] == "gpt-6.3-astra" and astra["tools"][0]["name"] == "ping"
     assert astra["store"] is False and results["astraCheck"].startswith("Работает: ответ за")
     # Сохранение: ключ в .env, профиль в config.yaml, в окне — только хвост ключа.
@@ -333,7 +336,10 @@ def test_interface_with_real_python(
         "marin",
         "Говори спокойно.",
     )
-    assert saved.llm.active.model == "gpt-6.3-astra"
+    assert results["effortChanged"] and results["savedLevel"] == "high"
+    assert changed["model"] == "gpt-6.1-terra" and changed["reasoning"] == {"effort": "high"}
+    assert saved.llm.active.model == "gpt-6.1-terra"
+    assert saved.llm.active.effort_by_model == {"gpt-6.1-terra": "high"}
     assert results["saved"] == "Сохранено. Отвечает ChatGPT · gpt-6.3-astra"
     assert "сейчас" in results["chatgptTile"] and "ключ сохранён" in results["chatgptTile"]
     assert results["keyPlaceholder"].startswith("Сохранён ••••7890")
