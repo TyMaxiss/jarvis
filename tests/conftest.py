@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -31,6 +32,20 @@ FAKE_APPS = [
     AppEntry("Калькулятор", "start_app", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
     AppEntry("Uninstall Telegram", "shortcut", r"C:\Start Menu\Uninstall Telegram.lnk"),
 ]
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """Причина сбоя рядом с тестом в Checks, даже когда архив логов GitHub недоступен."""
+    if not report.failed or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    path, index, _ = report.location
+    message = report.nodeid.partition("[")[0]
+    crash = getattr(report.longrepr, "reprcrash", None)
+    if crash and not os.environ.get("JARVIS_LIVE_LLM"):
+        message += f" — {Path(crash.path).name}, строка {crash.lineno}. {crash.message[:500]}"
+    # У сообщения одна строка, даже если диагностика pytest содержит команды или переводы строк.
+    message = " ".join(message.split()).replace("%", "%25")
+    print(f"\n::error file={path},line={(index or 0) + 1}::{message}", flush=True)
 
 
 def wait_until(condition: Callable[[], bool], timeout: float = 2.0) -> bool:
