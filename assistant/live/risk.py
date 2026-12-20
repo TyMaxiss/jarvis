@@ -8,6 +8,7 @@ from typing import Any
 
 from assistant.actions.input import parse_hotkey
 from assistant.actions.registry import ActionError
+from assistant.actions.screen import Element
 
 # После перехода старая нумерация элементов больше не годится.
 NAVIGATION_TOOLS = {
@@ -65,14 +66,47 @@ def sensitive(action: str, args: dict[str, Any], label: str = "") -> bool:
         return True
     if action in ("restart", "shutdown", "delete_file", "send_message", "mouse_click", "click_screen"):
         return True
-    if action in ("run_shell", "click_ui_element", "open_url", "mouse_click", "click_screen"):
+    if action in ("run_shell", "click_ui_element", "open_url"):
         label += " " + " ".join(str(a) for a in args.values())
+    return risky_label(label)
+
+
+def risky_label(label: str) -> bool:
     # Учитываем мнемоники Windows («От&править»), имена UIA (btnSendMessage)
     # и неразрывные пробелы в подписях. Исходная строка остаётся в вопросе.
     label = unicodedata.normalize("NFKC", label).replace("&", "")
     label = "".join(c for c in label if unicodedata.category(c) != "Cf")
     words = re.sub(r"(?<=[a-zа-яё])(?=[A-ZА-ЯЁ])", " ", label.replace("_", " "))
     return bool(_RISK.search(label) or _RISK.search(" ".join(words.split())))
+
+
+def _risky_ui_text(text: str) -> bool:
+    # Только очистка самого поля. «Очистить историю поиска» остаётся удалением.
+    text = re.sub(
+        r'\bочистить (?:поиск|(?:строку|поле) поиска)\s*[»”"]?[.!]?\s*$',
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return risky_label(text)
+
+
+def risky_target(element: Element) -> bool:
+    """Название поля («Отправить сообщение») описывает его назначение. Клик ставит туда курсор."""
+    return element.kind != "Edit" and (_risky_ui_text(element.name) or risky_label(element.automation_id))
+
+
+def risky_click_title(title: str) -> bool:
+    """Указание дальнейшей цели при выборе чата не делает этот шаг отправкой."""
+    # Не отбрасываем «для отправки» у кнопки или значка отправки.
+    title = re.sub(
+        r"\b((?:чат|диалог|контакт|поле ввода|строку поиска|переписку)\b(?:\s+(?:с\s+[\w.-]+|«[^»]+»))?)"
+        r",?\s+(?:для отправки|перед отправкой|чтобы отправить)\b",
+        r"\1 ",
+        title,
+        flags=re.IGNORECASE,
+    )
+    return _risky_ui_text(title)
 
 
 def step_title(name: str, description: str, args: dict[str, Any]) -> str:

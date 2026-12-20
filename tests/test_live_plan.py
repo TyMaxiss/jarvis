@@ -518,3 +518,251 @@ def test_input_in_non_text_control_always_asks(
     monkeypatch.setattr(runner, "press_hotkey", typed)
     assert w.run().status == AgentStatus.CANCELLED
     assert len(w.ask.questions) == 1 and not typed.called
+
+
+@pytest.mark.parametrize("final", ["button", "enter"])
+def test_messenger_only_asks_for_actual_send(monkeypatch: pytest.MonkeyPatch, final: str) -> None:
+    chat = element("ListItem", "Мария", 20, 70)
+    field = element("Edit", "Отправить сообщение", 50, 180, automation_id="sendMessageBox")
+    send = element("Button", "Отправить", 250, 180)
+    draft = {"kind": "type", "title": "Подготовить сообщение для отправки", "text": "Привет"}
+    commit = (
+        {**step(3, send.name), "title": "Готово"}
+        if final == "button"
+        else {"kind": "key", "text": "Enter", "title": "Продолжить", "expect": {"kind": "none"}}
+    )
+    actions = plan(
+        {**step(1, chat.name), "title": "Выбрать чат для отправки сообщения"},
+        {
+            "kind": "wait",
+            "title": "Подождать открытия окна отправки",
+            "seconds": 0.01,
+            "expect": {"kind": "none"},
+        },
+        {**step(2, field.name), "title": "Поставить курсор в поле сообщения"},
+        {**draft, "expect": {"kind": "none"}},
+        commit,
+    )
+    w = World(tool_reply(("run_plan", actions)))
+    w.desktop.elements = [chat, field, send]
+
+    def focus() -> None:
+        if w.desktop.pressed[-1] == field:
+            w.desktop.elements[1] = replace(field, focused=True)
+
+    w.desktop.after = focus
+    typed, pressed = Mock(), Mock()
+    monkeypatch.setattr(runner, "type_unicode", typed)
+    monkeypatch.setattr(runner, "press_hotkey", pressed)
+    assert w.run().status == AgentStatus.CANCELLED
+    assert w.desktop.pressed == [chat, field] and not pressed.called
+    assert typed.call_count == 1 and typed.call_args.args == ("Привет",)
+    assert len(w.ask.questions) == 1
+    assert (send.name if final == "button" else "Enter") in w.ask.questions[0]
+
+
+@pytest.mark.parametrize("kind,text", [("type", "Что купить?"), ("key", "Ctrl+A")])
+def test_preparing_draft_in_editor_is_not_a_send(
+    monkeypatch: pytest.MonkeyPatch, kind: str, text: str
+) -> None:
+    field = element("Edit", "Отправить сообщение", 5, 5, focused=True, automation_id="sendMessage")
+    action = {**step(1, field.name), "kind": kind, "text": text, "title": "Подготовить текст для отправки"}
+    w = World(tool_reply(("run_plan", plan(action))), text_reply("Готово."))
+    w.desktop.elements = [field]
+    typed = Mock()
+    monkeypatch.setattr(runner, "type_unicode", typed)
+    monkeypatch.setattr(runner, "press_hotkey", typed)
+    assert w.run().ok and not w.ask.questions
+    assert typed.call_count == 1 and typed.call_args.args == (text,)
+
+
+@pytest.mark.parametrize("kind,text", [("type", "D"), ("key", "D")])
+def test_implicit_focus_cannot_type_in_non_text_control(
+    monkeypatch: pytest.MonkeyPatch, kind: str, text: str
+) -> None:
+    action = {"kind": kind, "text": text, "title": "Ввести текст", "expect": {"kind": "none"}}
+    w = World(tool_reply(("run_plan", plan(action))), text_reply("Нужно поле ввода."))
+    w.desktop.elements = [element("ListItem", "Команды", 70, 50, focused=True)]
+    typed = Mock()
+    monkeypatch.setattr(runner, "type_unicode", typed)
+    monkeypatch.setattr(runner, "press_hotkey", typed)
+    assert w.run().steps[0].status in ("failed", "cancelled")
+    assert not typed.called
+
+
+def coordinate_click(title: str = "Открыть поиск", **values: Any) -> dict[str, Any]:
+    return {"kind": "click", "title": title, "at": [20, 40], "expect": {"kind": "none"}, **values}
+
+
+@pytest.mark.parametrize("kind", ["click", "double_click"])
+def test_checked_point_does_not_need_permission_for_navigation(kind: str) -> None:
+    click = coordinate_click(kind=kind)
+    w = World(tool_reply(("run_plan", plan(click))), text_reply("Да."), vision=True)
+    w.desktop.elements = [
+        element("Pane", "Отправить сообщение", -600, 0, 600, 400),
+        element("Button", "Поиск", -590, 30),
+    ]
+    assert w.run().ok and not w.ask.questions
+    assert w.desktop.clicks == [(-580, 40, "left", kind == "double_click")]
+    # Кадр до шага и после него отправлены в модель. Проверка точки остаётся на ПК.
+    assert w.desktop.frames == 3 and len(w.fake.requests) == 2
+    assert all(str(req["messages"]).count("data:image/") == 1 for req in w.fake.requests)
+
+
+@pytest.mark.parametrize(
+    ("title", "name", "automation_id", "risky"),
+    [
+        ("Открыть поиск", "Отправить", "", False),
+        ("Далее", "Готово", "btnSendMessage", False),
+        ("Далее", "Оплатить", "", False),
+        ("Далее", "Удалить", "", False),
+        ("Нажать кнопку для отправки", "Готово", "", False),
+        ("Далее", "Готово", "", True),
+    ],
+)
+def test_coordinate_risk_checks_actual_control_model_flag_and_title(
+    title: str,
+    name: str,
+    automation_id: str,
+    risky: bool,
+) -> None:
+    w = World(tool_reply(("run_plan", plan(coordinate_click(title, risky=risky)))), vision=True)
+    # Название значка и первые 150 элементов не должны скрыть действие родительской кнопки.
+    w.desktop.elements = [element("Image", "Иконка", -585, 35)] + [FIRST] * 150
+    w.desktop.elements.append(element("Button", name, -590, 30, automation_id=automation_id))
+    assert w.run().status == AgentStatus.CANCELLED
+    assert len(w.ask.questions) == 1 and not w.desktop.clicks
+    if name != "Готово":
+        assert name in w.ask.questions[0]
+
+
+@pytest.mark.parametrize("change", ["name", "disabled", "password", "picture", "monitor"])
+def test_coordinate_no_longer_valid_stops_before_click(change: str) -> None:
+    w = World(tool_reply(("run_plan", plan(coordinate_click()))), text_reply("Стоп."), vision=True)
+    original = element("Button", "Поиск", -590, 30)
+    w.desktop.elements = [original]
+    screenshot = w.desktop.screenshot
+
+    def capture(hwnd: int) -> tuple[Rect, Image.Image]:
+        area, image = screenshot(hwnd)
+        if w.desktop.frames == 1:
+            if change == "name":
+                w.desktop.elements[0] = replace(original, name="Удалить")
+            elif change == "disabled":
+                w.desktop.elements[0] = replace(original, enabled=False)
+            elif change == "password":
+                w.desktop.elements[0] = replace(original, password=True)
+        elif change == "picture":
+            image.paste("black", (9, 30, 30, 50))
+        elif change == "monitor":
+            area = Rect(0, 0, 600, 400)
+        return area, image
+
+    w.desktop.screenshot = capture  # type: ignore[method-assign]
+    assert w.run().steps[0].status == "failed"
+    assert not w.desktop.clicks and not w.ask.questions
+
+
+@pytest.mark.parametrize("action", ["click_screen", "mouse_click"])
+def test_unbound_point_still_asks_even_for_paired_phone(action: str) -> None:
+    w = World()
+    planned = w.executor.plan([(action, {"x": 20, "y": 40})])
+    result = w.executor.run(planned, source="llm", live=w.task, confirmer=w.ask)
+    assert result.status == "cancelled" and len(w.ask.questions) == 1
+    assert not w.desktop.clicks
+
+
+@pytest.mark.parametrize("point_first", [False, True])
+def test_unverified_click_cannot_be_repeated_by_switching_target_format(point_first: bool) -> None:
+    target = element("Button", "Параметры", -590, 30, automation_id="settings")
+    named = step(1, target.name)
+    point = coordinate_click("Параметры")
+    first, second = (point, named) if point_first else (named, point)
+    first["expect"] = {"kind": "tree_text", "text": "Отсутствует"}
+    w = World(tool_reply(("run_plan", plan(first))), tool_reply(("run_plan", plan(second))), vision=True)
+    w.desktop.elements = [target]
+    assert w.run().status == AgentStatus.CANCELLED
+    assert len(w.desktop.clicks) + len(w.desktop.pressed) == 1
+    assert len(w.ask.questions) == 1 and "Повторить" in w.ask.questions[0]
+
+
+@pytest.mark.parametrize("role,ask", [("Edit", False), ("Button", True)])
+def test_local_click_uses_role_of_actual_target(role: str, ask: bool) -> None:
+    w = World()
+    target = element(role, "Отправить сообщение", 50, 180)
+    w.desktop.elements = [target]
+    raw = w.executor.plan([("click_ui_element", {"text": "Отправить сообщение"})])[0]
+    bound, mandatory, question = runner.bind_click(Screen(w.desktop), w.task, raw)
+    result = w.executor.run(
+        [bound], source="local", live=w.task, mandatory=mandatory, question=question, confirmer=w.ask
+    )
+    assert result.ok != ask and len(w.ask.questions) == int(ask)
+    assert w.desktop.pressed == ([] if ask else [target])
+    assert not w.desktop.frames
+
+
+def test_click_preserves_policy_forbidden_even_when_label_is_safe() -> None:
+    w = World(tool_reply(("run_plan", plan(coordinate_click()))), vision=True)
+    w.executor.policy = SafetyPolicy(["click_screen"])
+    w.desktop.elements = [element("Button", "Поиск", -590, 30)]
+    assert w.run().status == AgentStatus.CANCELLED
+    assert not w.desktop.clicks and not w.ask.questions
+
+
+@pytest.mark.parametrize(
+    "label,ask",
+    [
+        ("Очистить поиск", False),
+        ("Очистить поле поиска", False),
+        ("Очистить строку поиска", False),
+        ("Очистить историю чата", True),
+        ("Очистить историю поиска", True),
+        ("Очистить поиск и историю", True),
+    ],
+)
+@pytest.mark.parametrize("by_point", [False, True])
+def test_clearing_search_field_is_not_erasing_history(label: str, ask: bool, by_point: bool) -> None:
+    action = coordinate_click(f"Нажать «{label}»") if by_point else step(1, label)
+    w = World(tool_reply(("run_plan", plan(action))), text_reply("Готово."), vision=by_point)
+    w.desktop.elements = [element("Button", label, -590, 30, automation_id="clearSearch")]
+    assert w.run().ok != ask
+    assert len(w.ask.questions) == int(ask)
+    assert bool(w.desktop.clicks or w.desktop.pressed) != ask
+
+
+def test_uncertain_click_still_protects_same_point_after_button_renamed() -> None:
+    first = coordinate_click("Начать", expect={"kind": "tree_text", "text": "Задача создана"})
+    second = coordinate_click("Продолжить")
+    w = World(tool_reply(("run_plan", plan(first))), tool_reply(("run_plan", plan(second))), vision=True)
+    target = element("Button", "Начать", -590, 30)
+    w.desktop.elements = [target]
+    click = w.desktop.click
+
+    def change_button(*args: Any) -> None:
+        click(*args)
+        w.desktop.elements[0] = replace(target, name="Продолжить")
+
+    w.desktop.click = change_button  # type: ignore[method-assign]
+    assert w.run().status == AgentStatus.CANCELLED
+    assert len(w.desktop.clicks) == 1
+    assert len(w.ask.questions) == 1 and "Повторить" in w.ask.questions[0]
+
+
+@pytest.mark.parametrize("name", ["", "Отправить сообщение"])
+def test_click_inside_editor_only_focuses_the_draft(name: str) -> None:
+    click = coordinate_click("Поставить курсор в поле «Отправить сообщение»")
+    w = World(tool_reply(("run_plan", plan(click))), text_reply("Готово."), vision=True)
+    w.desktop.elements = [element("Edit", name, -590, 30)]
+    assert w.run().ok and not w.ask.questions
+    assert w.desktop.clicks == [(-580, 40, "left", False)]
+
+
+@pytest.mark.parametrize(
+    "title", ["Открыть чат с Анной для отправки сообщения", "Выбрать чат «Анна», чтобы отправить текст"]
+)
+def test_opening_chat_mentions_future_send(title: str) -> None:
+    action = {**step(1, "Анна"), "title": title}
+    w = World(tool_reply(("run_plan", plan(action))), text_reply("Готово."))
+    w.desktop.elements = [element("ListItem", "Анна", 10, 10)]
+    assert w.run().ok and not w.ask.questions
+    assert w.desktop.pressed == w.desktop.elements

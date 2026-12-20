@@ -596,7 +596,10 @@ class TestScreen:
         pump(0.3)
         assert form.clicked == [Form.CANCEL]
 
-    def test_live_plan_checks_native_buttons_and_focus(self, form: Form, registry: ActionRegistry) -> None:
+    @pytest.mark.parametrize("by_point", [False, True])
+    def test_live_plan_checks_native_buttons_and_focus(
+        self, form: Form, registry: ActionRegistry, by_point: bool,
+    ) -> None:
         import json
         from unittest.mock import Mock
 
@@ -616,6 +619,12 @@ class TestScreen:
             "kind": "click", "title": "Сохранить", "element": index["Сохранить"],
             "label": "Сохранить", "expect": {"kind": "none"},
         }
+        if by_point:
+            save = frame.visible[index["Сохранить"] - 1]
+            first = {
+                "kind": "click", "title": "Сохранить", "at": list(frame.shot.to_shot(*save.rect.center)),
+                "expect": {"kind": "none"},
+            }
         second = {
             "kind": "click", "title": "Отметить", "element": index["Запомнить меня"],
             "label": "Запомнить меня", "expect": {"kind": "screen_change"},
@@ -644,6 +653,58 @@ class TestScreen:
             assert not other.clicked and len(form.clicked) == 2
         finally:
             other.close()
+
+    def test_live_messenger_asks_only_before_sending(
+        self, form: Form, registry: ActionRegistry, capfd: pytest.CaptureFixture[str]
+    ) -> None:
+        """Настоящие кнопки Win32. Название второго шага не раскрывает действие кнопки."""
+        import json
+        from unittest.mock import Mock
+
+        from assistant.actions.executor import ActionExecutor, StepStatus
+        from assistant.live.desktop import Frame
+        from assistant.live.runner import run_plan
+        from assistant.live.task import LiveTask, Mode
+        from assistant.safety.confirm import StaticConfirmer
+        from assistant.safety.policy import SafetyPolicy
+
+        search, send = 106, 107
+        form._control("BUTTON", "Поиск", 0, 160, 80, search)
+        form._control("BUTTON", "Отправить", 0, 300, 80, send)
+        pump(0.2)
+        screen = Screen(WindowsDesktop(skip_own=False))
+        frame = while_pumping(lambda: Frame.read(screen, vision=True))
+        assert frame.window.hwnd == form.hwnd and frame.shot
+        points = {e.name: frame.shot.to_shot(*e.rect.center) for e in frame.visible}
+        steps = [
+            {"kind": "click", "title": title, "at": points[button], "expect": {"kind": "none"}}
+            for title, button in (("Открыть поиск", "Поиск"), ("Далее", "Отправить"))
+        ]
+        ask = StaticConfirmer(False)
+        executor = ActionExecutor(registry, SafetyPolicy(), ask, Mock())
+        task = LiveTask(Mode.ACT, "chat", threading.Event(), print, lambda: None, input_tick=lambda: None)
+        result = while_pumping(
+            lambda: run_plan(
+                json.dumps({"app": frame.window.process, "steps": steps}),
+                frame=frame,
+                executor=executor,
+                task=task,
+                phrase="Найди чат и отправь сообщение",
+                confirmer=ask,
+                time_left=lambda: 60,
+            )
+        )
+        pump(0.2)
+        assert result.status == StepStatus.CANCELLED, result.text
+        assert form.clicked == [search]
+        assert len(ask.questions) == 1 and "Отправить" in ask.questions[0]
+        if os.environ.get("GITHUB_ACTIONS"):
+            with capfd.disabled():
+                print(
+                    "\n::notice title=Live / Windows::«Поиск» нажат без вопроса. "
+                    "Перед «Отправить» задан один вопрос. После отказа нажатия нет.",
+                    flush=True,
+                )
 
     def test_turn_context_uses_monitor_or_controls(self, form: Form) -> None:
         screen = Screen(WindowsDesktop(skip_own=False))

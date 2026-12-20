@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from assistant.actions import winapi
 from assistant.actions.registry import ActionError
 from assistant.actions.screen import (
+    INTERACTIVE,
     MAX_ELEMENTS,
     Desktop,
     Element,
@@ -23,6 +24,7 @@ from assistant.live.plan import Step
 if TYPE_CHECKING:
     from PIL import Image
 
+_POINT_TARGETS = INTERACTIVE | {"Text", "Image", "Custom"}
 _CHANGED = "Окно изменилось. Нужен свежий экран."
 _MISSING = "Элемент исчез, изменился или неоднозначен. Нужен свежий список."
 
@@ -60,6 +62,17 @@ def _line(element: Element) -> str:
 class Tree:
     window: winapi.WindowInfo
     elements: list[Element]
+
+    def controls_at(self, point: tuple[int, int]) -> tuple[Element, ...]:
+        """Все цели под точкой, включая кнопку под значком и элементы за пределами списка модели."""
+        x, y = point
+        return tuple(
+            e
+            for e in self.elements
+            if (e.kind in _POINT_TARGETS or e.password)
+            and e.rect.left <= x < e.rect.right
+            and e.rect.top <= y < e.rect.bottom
+        )
 
     def count(self, text: str) -> int:
         """Проверяем содержимое окна, а не инструкцию модели, номера, роли или координаты."""

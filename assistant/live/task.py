@@ -18,6 +18,7 @@ class Mode(StrEnum):
 
 
 Control = Callable[[dict[str, Any]], None]
+RetryKey = tuple[object, ...]
 # Молчание или пропавший интерфейс не должны навсегда занимать очередь ПК.
 _MAX_HOLD = 180.0
 _MAX_ROWS = 48
@@ -136,7 +137,7 @@ class LiveTask:
         self._tick = input_tick()
         self._revision = 0
         self._issues: list[int] = []
-        self._uncertain: set[tuple[object, ...]] = set()
+        self._uncertain: set[RetryKey] = set()
 
     @property
     def active(self) -> bool:
@@ -294,7 +295,7 @@ class LiveTask:
             seconds -= time.monotonic() - start
         return self.active
 
-    def issue(self, note: str, *, attempted: bool = True, uncertain: tuple[object, ...] = ()) -> None:
+    def issue(self, note: str, *, attempted: bool = True, uncertain: Sequence[RetryKey] = ()) -> None:
         """Старый хвост плана больше не актуален. Сохраняем отметку у проблемного шага."""
         with self._condition:
             if not self.active:
@@ -302,15 +303,14 @@ class LiveTask:
             del self.titles[self.index :]
             if attempted and self.index and self.index not in self._issues:
                 self._issues.append(self.index)
-            if uncertain:
-                self._uncertain.add(uncertain)
+            self._uncertain.update(uncertain)
             if not self._paused:
                 self._note = note
         self._emit()
 
-    def needs_retry_confirmation(self, key: tuple[object, ...]) -> bool:
+    def needs_retry_confirmation(self, keys: Sequence[RetryKey]) -> bool:
         with self._condition:
-            return key in self._uncertain
+            return not self._uncertain.isdisjoint(keys)
 
     def present(self, titles: Sequence[str]) -> int:
         """Один план, полученный за один запрос модели. Индексы шагов сквозные."""

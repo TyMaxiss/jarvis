@@ -996,3 +996,28 @@ def test_live_phone_plan_rechecks_risk_after_pause(lan: SimpleNamespace, name: s
     phone.send("answer", question=second["question"], yes=False)
     assert not phone.until("result")["ok"]
     assert not w.desktop.pressed and not w.ask.questions and w.desktop.frames == 1
+
+
+@pytest.mark.parametrize("ask", [False, True])
+def test_live_phone_navigation_then_send_needs_one_question(lan: SimpleNamespace, ask: bool) -> None:
+    from tests.llm_fakes import tool_reply
+    from tests.test_live_plan import World, coordinate_click, plan
+    from tests.test_screen import element
+
+    actions = plan(coordinate_click(), coordinate_click("Далее", at=[150, 40]))
+    w = World(tool_reply(("run_plan", actions)), vision=True)
+    w.desktop.elements = [element("Button", "Поиск", -590, 30), element("Button", "Отправить", -465, 30)]
+    lan.model.agent = w.agent
+    lan.stt.script[5253] = "Найди чат и отправь сообщение"
+    lan.config.general.confirm_phone_actions = ask
+    phone = lan.paired()
+    phone.send("listen", mode="live", live_controls=True, live_mode="act")
+    phone.until("listening")
+    phone.say(5253)
+    question = phone.until("confirm")
+    assert "Отправить" in question["text"]
+    assert w.desktop.clicks == [(-580, 40, "left", False)]
+    phone.send("answer", question=question["question"], yes=False)
+    assert not phone.until("result")["ok"]
+    assert len(w.desktop.clicks) == 1 and not w.ask.questions
+    assert sum(m["type"] == "confirm" for m in phone.items) == 1

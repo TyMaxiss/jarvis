@@ -41,6 +41,14 @@ class PlannedStep:
 
     action: Action
     args: BaseModel
+    # Только для кликов, привязанных к проверяемому окну. Обычные вызовы
+    # из YAML и инструменты модели не могут задать это поле через аргументы.
+    live_click_risk: bool | None = None
+
+    def sensitive_in_live(self) -> bool:
+        if self.action.name in ("click_ui_element", "click_screen") and self.live_click_risk is not None:
+            return self.live_click_risk
+        return sensitive(self.action.name, self.args_dict())
 
     def describe(self) -> str:
         """Короткая запись вида volume_set(percent=50) для логов и вопросов."""
@@ -198,8 +206,7 @@ class ActionExecutor:
             else:
                 start = live_index - 1
             mandatory |= any(
-                sensitive(s.action.name, s.args_dict())
-                or (s.action.name == "write_file" and d.verdict is Verdict.CONFIRM)
+                s.sensitive_in_live() or (s.action.name == "write_file" and d.verdict is Verdict.CONFIRM)
                 for s, d in zip(planned, decisions, strict=True)
             )
             if live_index is not None and not live.step(live_index):

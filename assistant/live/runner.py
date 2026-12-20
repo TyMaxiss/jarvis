@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Any
 
 from pydantic import ValidationError
@@ -13,16 +14,17 @@ from pydantic import ValidationError
 from assistant.actions.executor import ActionExecutor, PlannedStep, StepStatus
 from assistant.actions.input import press_hotkey, type_unicode
 from assistant.actions.registry import ActionError, ArgsError, UnknownActionError
-from assistant.actions.screen import Element, Rect, Screen, WindowsDesktop, choose_element
+from assistant.actions.screen import INTERACTIVE, Element, Rect, Screen, WindowsDesktop, choose_element
 from assistant.live.desktop import Frame, Tree, changed_region, locate
 from assistant.live.highlight import highlight
 from assistant.live.plan import Expect, Plan, Step
-from assistant.live.risk import sensitive
-from assistant.live.task import LiveTask, Mode
+from assistant.live.risk import risky_click_title, risky_target
+from assistant.live.task import LiveTask, Mode, RetryKey
 from assistant.safety.confirm import Confirmer
 from assistant.safety.policy import Verdict
 
 _CHECK_SECONDS = 1.5
+_TEXT_FIELDS = {"Edit", "ComboBox", "Document"}
 
 
 @dataclass(frozen=True)
@@ -47,13 +49,23 @@ def _action(step: Step) -> tuple[str, dict[str, Any]]:
     return "click_ui_element", {"text": step.label}
 
 
+def _text_input(step: Step) -> bool:
+    return step.kind == "type" or (step.kind == "key" and len(step.text.strip()) == 1)
+
+
 def _key_focus(tree: Tree, element: Element | None, step: Step) -> Element | None:
     focused = next((e for e in tree.elements if e.focused), None)
     if focused and focused.password:
         raise ActionError("Поле пароля заполняет только пользователь")
     if element and focused is not element:
         raise ActionError("Фокус ввода не на выбранном элементе")
-    if step.kind == "type" and not focused:
+    # Без номера модель может продолжить ввод после нажатия на поле. Проверяем
+    # реальный фокус в момент ввода, когда предыдущий шаг уже выполнен.
+    if (
+        not element
+        and _text_input(step)
+        and (not focused or not focused.enabled or focused.kind not in _TEXT_FIELDS)
+    ):
         raise ActionError("Не удалось проверить поле ввода")
     return focused
 
@@ -69,15 +81,26 @@ class _Bound:
     before: Tree | None = None
     revision: int = 0
 
-    def retry_key(self) -> tuple[object, ...]:
+    @cached_property
+    def point_controls(self) -> tuple[Element, ...]:
+        if not self.step.at or self.step.kind == "scroll":
+            return ()
+        return self.frame.seen.controls_at(self.frame.point(self.step, None))
+
+    @cached_property
+    def retry_keys(self) -> tuple[RetryKey, ...]:
         """Перенумерация элементов и другая формулировка шага не меняют его смысл."""
         step = self.step
         if step.kind in ("wait", "scroll") or self.task.mode != Mode.ACT:
             return ()
-        target = self.target
-        location = (target.automation_id or target.name) if target else tuple(step.at or [])
+        # Модель может заменить кнопку координатами или повторить клик на том же
+        # месте, когда после обновления экрана у кнопки уже другое имя.
+        locations: list[object] = [
+            (self.target.automation_id or self.target.name) if self.target else tuple(step.at or ())
+        ]
+        locations.extend(e.automation_id or e.name for e in self.point_controls if e.kind in INTERACTIVE)
         kind = "click" if step.kind == "double_click" else step.kind
-        return self.frame.window.hwnd, kind, location, step.text.casefold()
+        return tuple((self.frame.window.hwnd, kind, place, step.text.casefold()) for place in locations)
 
     @contextmanager
     def guide(self) -> Iterator[None]:
@@ -97,6 +120,11 @@ class _Bound:
     def question(self) -> str:
         step = self.step
         place = f"«{step.label}»" if step.label else str(step.at or "")
+        # В вопросе должна быть видна опасная кнопка под точкой даже при неверном title.
+        for control in self.point_controls:
+            if not control.password and risky_target(control):
+                place = f"«{control.name or control.automation_id}» {place}"
+                break
         if step.kind == "key":
             action = f"нажать {step.text}"
         elif step.kind == "type":
@@ -109,28 +137,33 @@ class _Bound:
             action = step.title
         prefix = (
             "Не удалось проверить результат. Повторить действие? "
-            if self.task.needs_retry_confirmation(self.retry_key())
+            if self.task.needs_retry_confirmation(self.retry_keys)
             else ""
         )
         return f"{prefix}{self.frame.window.process} — {action}? {step.title}"
 
-    def mandatory(self, planned: PlannedStep) -> bool:
-        step = self.step
-        if (
-            step.risky
-            or (step.at is not None and step.kind != "scroll")
-            or self.task.needs_retry_confirmation(self.retry_key())
-        ):
+    def mandatory(self) -> bool:
+        if self.step.risky or self.task.needs_retry_confirmation(self.retry_keys):
             return True
-        # Вне текстового поля даже отдельная буква может вызвать действие программы.
-        if (step.kind == "type" or (step.kind == "key" and len(step.text.strip()) == 1)) and (
-            not self.target or self.target.kind not in ("Edit", "ComboBox", "Document")
-        ):
+        # Вне поля даже буква может выполнить команду. Если номер не задан,
+        # _key_focus разрешит ввод только в проверенное поле.
+        return _text_input(self.step) and self.target is not None and self.target.kind not in _TEXT_FIELDS
+
+    def click_risk(self) -> bool | None:
+        if self.step.kind not in ("click", "double_click"):
+            return None
+        if self.target:
+            if self.target.kind == "Edit":
+                return False
+            if not self.target.name and not self.target.automation_id:
+                return True
+            return risky_target(self.target) or risky_click_title(self.step.title)
+        if any(risky_target(e) for e in self.point_controls):
             return True
-        if self.target and not self.target.name and step.kind in ("click", "double_click"):
-            return True
-        label = f"{step.title} {step.label} {self.target.automation_id if self.target else ''}"
-        return sensitive(planned.action.name, planned.args_dict(), label)
+        controls = [e for e in self.point_controls if e.kind in INTERACTIVE]
+        if len(controls) == 1 and controls[0].kind == "Edit":
+            return False
+        return not any(e.name or e.automation_id for e in controls) or risky_click_title(self.step.title)
 
     def guard(self) -> None:
         if not self.task.permits_input(self.revision) or self.time_left() <= 0:
@@ -145,12 +178,18 @@ class _Bound:
         if self.step.kind != "wait":
             self.frame.focus()
         self.before = self.frame.current()
-        if self.first and self.before.window.title != self.frame.window.title:
+        if (self.first or self.step.at) and self.before.window.title != self.frame.window.title:
             raise ActionError("Заголовок активного окна изменился")
-        if self.step.at and changed_region(
-            self.frame.region(self.step, original=True), self.frame.region(self.step)
-        ):
-            raise ActionError("Вид цели на снимке изменился")
+        if self.step.at:
+            if self.step.kind != "scroll":
+                point = self.frame.point(self.step, None)
+                controls = self.before.controls_at(point)
+                if controls != self.point_controls:
+                    raise ActionError("Элемент под точкой изменился")
+                if any(e.password or (e.kind in INTERACTIVE and not e.enabled) for e in controls):
+                    raise ActionError("Элемент под точкой недоступен")
+            if changed_region(self.frame.region(self.step, original=True), self.frame.region(self.step)):
+                raise ActionError("Вид цели на снимке изменился")
         if self.step.kind != "wait":
             self.task.detect_intervention()
             self.guard()
@@ -249,7 +288,8 @@ def bind_click(screen: Screen, task: LiveTask, item: PlannedStep) -> tuple[Plann
         return f"Нажал {target.spoken()}"
 
     action = replace(item.action, func=perform, description=step.title)
-    return replace(item, action=action), binding.mandatory(item), binding.question()
+    bound = replace(item, action=action, live_click_risk=binding.click_risk())
+    return bound, bound.sensitive_in_live() or binding.mandatory(), binding.question()
 
 
 def run_plan(
@@ -298,7 +338,11 @@ def run_plan(
                 return Outcome(StepStatus.FAILED, f"Подсказка {i} устарела. {exc}")
         # Сохраняем политику, схему аргументов и запись в журнале обычного действия.
         # Его реализация привязана к проверенному окну, без поиска похожей кнопки.
-        bound = replace(planned, action=replace(planned.action, func=binding.perform))
+        bound = replace(
+            planned,
+            action=replace(planned.action, func=binding.perform),
+            live_click_risk=binding.click_risk(),
+        )
         with binding.guide():
             result = executor.run(
                 [bound],
@@ -309,7 +353,7 @@ def run_plan(
                 cancel=task.cancel,
                 live=task,
                 live_index=start + i,
-                mandatory=binding.mandatory(planned),
+                mandatory=binding.mandatory(),
                 question=binding.question(),
                 ready=binding.prepare,
             )
@@ -324,7 +368,7 @@ def run_plan(
             if not binding.verify():
                 raise ActionError("Нет ожидаемого изменения")
         except ActionError as exc:
-            task.issue("Результат не подтверждён. Проверяю экран…", uncertain=binding.retry_key())
+            task.issue("Результат не подтверждён. Проверяю экран…", uncertain=binding.retry_keys)
             return Outcome(
                 StepStatus.FAILED,
                 f"Шаг {i} уже сделан, результат не подтверждён. {exc}. Не повторяй его вслепую.",
