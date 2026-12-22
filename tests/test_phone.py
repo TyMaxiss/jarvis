@@ -1046,16 +1046,41 @@ def test_phone_live_uses_pc_permission_only_in_live(
     assert sum(m["type"] == "confirm" for m in phone.items) == int(asks)
 
 
-@pytest.mark.parametrize("access_mode", ["month", "full"])
-def test_phone_full_live_sends_without_prompt_but_asks_before_restart(
-    lan: SimpleNamespace, access_mode: str
+def test_phone_month_expires_inside_same_live_session(
+    lan: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tests.llm_fakes import tool_reply
+    now = 1_800_000_000
+    monkeypatch.setattr("assistant.live.access.time", lambda: now)
+    lan.config.general.confirm_phone_actions = True
+    grant = LiveAccess().select("month")
+    lan.pc._executor.policy.live_access = grant
+    phone = lan.paired()
+    phone.send("listen", mode="live", live_controls=True, live_mode="act")
+    phone.until("listening")
+    now = grant.expires_at - 1
+    phone.say(5216)
+    assert phone.until("result")["ok"]
+    assert phone.until("listening")["live"]
+    assert lan.actions == ["time"] and not any(m["type"] == "confirm" for m in phone.items)
+    now = grant.expires_at
+    phone.say(5216)
+    question = phone.until("confirm")
+    phone.send("answer", question=question["question"], yes=False)
+    assert not phone.until("result")["ok"]
+    assert lan.actions == ["time"]
+
+
+@pytest.mark.parametrize("access_mode", ["month", "full"])
+@pytest.mark.parametrize("approve", [False, True])
+def test_phone_full_live_sends_without_prompt_but_asks_before_restart(
+    lan: SimpleNamespace, access_mode: str, approve: bool
+) -> None:
+    from tests.llm_fakes import text_reply, tool_reply
     from tests.test_live_plan import World, coordinate_click, plan
     from tests.test_screen import element
 
     actions = plan(coordinate_click("Отправить", risky=True), coordinate_click("Далее", at=[150, 40]))
-    w = World(tool_reply(("run_plan", actions)), vision=True)
+    w = World(tool_reply(("run_plan", actions)), text_reply("Готово."), vision=True)
     w.desktop.elements = [
         element("Button", "Отправить", -590, 30),
         element("Button", "Перезагрузка", -465, 30),
@@ -1070,7 +1095,7 @@ def test_phone_full_live_sends_without_prompt_but_asks_before_restart(
     question = phone.until("confirm")
     assert question["text"].startswith("Перезагрузить компьютер?")
     assert w.desktop.clicks == [(-580, 40, "left", False)]
-    phone.send("answer", question=question["question"], yes=False)
-    assert not phone.until("result")["ok"]
-    assert sum(m["type"] == "confirm" for m in phone.items) == 1
-    assert len(w.desktop.clicks) == 1 and not w.ask.questions
+    phone.send("answer", question=question["question"], yes=approve)
+    assert phone.until("result")["ok"] == approve
+    assert sum(m["type"] == "confirm" for m in phone.items) == 1 and not w.ask.questions
+    assert w.desktop.clicks[1:] == ([(-450, 40, "left", False)] if approve else [])
