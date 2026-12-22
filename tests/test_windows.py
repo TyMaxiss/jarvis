@@ -670,6 +670,12 @@ class TestScreen:
         from assistant.safety.confirm import StaticConfirmer
         from assistant.safety.policy import SafetyPolicy
 
+        # Варианты создают окна в одних координатах. Если курсор остался над
+        # «Отправить», после «Поиска» пропадёт подсветка наведения и проверка
+        # снимка правильно остановит ввод. Начинаем с пустого места на форме.
+        rect = wintypes.RECT()
+        assert user32.GetWindowRect(form.hwnd, ctypes.byref(rect))
+        assert winapi.api().SetCursorPos(rect.left + 50, rect.bottom - 45)
         search, send, restart = 106, 107, 108
         form._control("BUTTON", "Поиск", 0, 160, 80, search)
         form._control("BUTTON", "Отправить", 0, 300, 80, send)
