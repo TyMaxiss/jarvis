@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from assistant.actions.registry import Action, ActionError, ActionRegistry
 from assistant.journal import ActionJournal
-from assistant.live.risk import NAVIGATION_TOOLS, sensitive, step_title
+from assistant.live.risk import NAVIGATION_TOOLS, power_question, sensitive, step_title
 from assistant.live.task import LiveTask, Mode
 from assistant.safety.confirm import Confirmer
 from assistant.safety.policy import SafetyPolicy, Verdict
@@ -41,9 +41,10 @@ class PlannedStep:
 
     action: Action
     args: BaseModel
-    # Только для кликов, привязанных к проверяемому окну. Обычные вызовы
-    # из YAML и инструменты модели не могут задать это поле через аргументы.
+    # Привязка ввода к проверяемому окну. Через аргументы команд из YAML
+    # и инструментов модели задать эти поля нельзя.
     live_click_risk: bool | None = None
+    live_power_question: str = ""
 
     def sensitive_in_live(self) -> bool:
         if self.action.name in ("click_ui_element", "click_screen") and self.live_click_risk is not None:
@@ -171,7 +172,7 @@ class ActionExecutor:
             cancel: после остановки не запрашивать подтверждение и не начинать следующие шаги.
             live: состояние задачи. План и подсказки никогда не вызывают функцию действия.
             live_index: номер одного шага из уже показанного плана.
-            mandatory: нельзя пропустить вопрос с привязанного телефона.
+            mandatory: в режиме «Спрашивать» вопрос нужен и на привязанном телефоне.
             ready: перепроверить цель непосредственно перед вводом, в том числе после вопроса.
         """
         context = {"source": source, "command_id": command_id, "phrase": phrase, "request": request}
@@ -179,7 +180,8 @@ class ActionExecutor:
         # У команд с привязанного телефона своя настройка, в том числе у шагов модели.
         ask_shell = getattr(approver, "confirm_powershell", self.policy.confirm_powershell)
         decisions = [
-            self.policy.evaluate(step.action, step.args, confirm_powershell=ask_shell) for step in planned
+            self.policy.evaluate(step.action, step.args, confirm_powershell=ask_shell, live=live is not None)
+            for step in planned
         ]
 
         forbidden = [(s, d) for s, d in zip(planned, decisions, strict=True) if d.verdict is Verdict.FORBID]
@@ -211,18 +213,28 @@ class ActionExecutor:
             )
             if live_index is not None and not live.step(live_index):
                 return RunResult([], StepStatus.CANCELLED)
-        needs_confirm = mandatory or require_confirm or any(d.verdict is Verdict.CONFIRM for d in decisions)
-        if needs_confirm and not self.dry_run and not demonstrating:
+        required = next((d.required_question for d in decisions if d.required_question), "")
+        if live is not None and not required:
+            for item in planned:
+                required = item.live_power_question
+                if not required and item.action.name == "click_ui_element" and item.live_click_risk is None:
+                    required = power_question(str(item.args_dict().get("text", "")))
+                if required:
+                    break
+        pending = bool(required) or mandatory or require_confirm or any(
+            d.verdict is Verdict.CONFIRM for d in decisions
+        )
+
+        def approved() -> bool:
             reasons = {d.reason for d in decisions if d.reason}
             text = question or "Выполнить: " + "; ".join(s.action.description for s in planned)
             if reasons:
                 text += f" ({', '.join(sorted(reasons))})"
-            # Вопрос о выключении должен быть виден и в сценарии с произвольным названием.
-            required = next((d.required_question for d in decisions if d.required_question), "")
+            # Вопрос о питании должен быть виден и в сценарии с произвольным названием.
             if required:
                 text = (
                     required
-                    if len(planned) == 1 and planned[0].action.name == "shutdown"
+                    if len(planned) == 1 and planned[0].action.name in ("shutdown", "restart")
                     else f"{required} {text}"
                 )
                 ask = approver.confirm
@@ -232,7 +244,7 @@ class ActionExecutor:
                 ask = getattr(approver, "confirm_optional", approver.confirm)
             while True:
                 if live and not live.checkpoint():
-                    return RunResult([], StepStatus.CANCELLED)
+                    return False
                 revision = live.revision if live else 0
                 before = time.monotonic()
                 confirmed = ask(text)
@@ -243,11 +255,10 @@ class ActionExecutor:
                 # Пауза снимает вопрос. После продолжения нужно новое подтверждение.
             if not confirmed:
                 log.info("Пользователь не подтвердил: %s", text)
-                for step in planned:
-                    self._journal(step, StepStatus.CANCELLED, "не подтверждено", 0.0, context)
-                return RunResult([], StepStatus.CANCELLED)
+                return False
             if live is not None:
                 live.input_finished()
+            return True
 
         result = RunResult()
         for number, step in enumerate(planned, start=1):
@@ -260,12 +271,28 @@ class ActionExecutor:
             if cancel is not None and cancel.is_set():
                 result.status = StepStatus.CANCELLED
                 break
+            # Срок и отзыв доступа проверяем после паузы и между шагами одной
+            # локальной команды. Разрешение действует только в исполнительном Live.
+            if pending and not self.dry_run and not demonstrating and (
+                required or live is None or self.policy.live_access.effective == "ask"
+            ):
+                if not approved():
+                    for rest in planned[number - 1 :]:
+                        self._journal(rest, StepStatus.CANCELLED, "не подтверждено", 0.0, context)
+                    result.status = StepStatus.CANCELLED
+                    break
+                pending = False
+                if (cancel is not None and cancel.is_set()) or (live is not None and not live.active):
+                    result.status = StepStatus.CANCELLED
+                    break
             if demonstrating and live is not None:
                 title = live.titles[start + number - 1]
                 step_result = StepResult(step.action.name, {}, StepStatus.DRY_RUN, title, 0)
                 self._journal(step, StepStatus.DRY_RUN, title, 0, context)
             else:
-                step_result = self._run_step(step, context, ready=ready, live=live)
+                step_result = self._run_step(
+                    step, context, ready=ready, live=live, requires_access=pending and live is not None
+                )
                 if live is not None and step_result.ok and step.action.name in _INPUT:
                     live.input_finished()
             result.steps.append(step_result)
@@ -280,7 +307,7 @@ class ActionExecutor:
 
     def _run_step(
         self, step: PlannedStep, context: dict[str, Any], *, ready: Callable[[], None] | None = None,
-        live: LiveTask | None = None,
+        live: LiveTask | None = None, requires_access: bool = False,
     ) -> StepResult:
         """Выполняет один шаг (или имитирует его в dry-run) и пишет журнал."""
         if self.dry_run:
@@ -293,6 +320,10 @@ class ActionExecutor:
         try:
             if ready is not None:
                 ready()
+            # Проверка окна может ждать продолжения задачи. За это время
+            # пользователь мог отозвать доступ или могли истечь 30 дней.
+            if requires_access and self.policy.live_access.effective == "ask":
+                raise ActionError("Доступ к ПК изменился. Для этого шага нужно подтверждение")
             if live is not None and ready is None and step.action.name == "wait":
                 # Для обычного инструмента и локального сценария тоже не блокируем «Стоп» на минуту.
                 seconds = step.args_dict()["seconds"]

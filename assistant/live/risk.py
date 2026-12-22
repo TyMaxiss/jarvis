@@ -1,4 +1,4 @@
-"""Обязательное подтверждение Live дополняет общую политику, включая команды телефона."""
+"""Распознавание рискованных действий и кнопок питания для Live на ПК и телефоне."""
 
 from __future__ import annotations
 
@@ -71,13 +71,42 @@ def sensitive(action: str, args: dict[str, Any], label: str = "") -> bool:
     return risky_label(label)
 
 
-def risky_label(label: str) -> bool:
+def _labels(label: str) -> tuple[str, str]:
     # Учитываем мнемоники Windows («От&править»), имена UIA (btnSendMessage)
     # и неразрывные пробелы в подписях. Исходная строка остаётся в вопросе.
     label = unicodedata.normalize("NFKC", label).replace("&", "")
     label = "".join(c for c in label if unicodedata.category(c) != "Cf")
     words = re.sub(r"(?<=[a-zа-яё])(?=[A-ZА-ЯЁ])", " ", label.replace("_", " "))
-    return bool(_RISK.search(label) or _RISK.search(" ".join(words.split())))
+    return label, " ".join(words.split())
+
+
+def risky_label(label: str) -> bool:
+    return any(_RISK.search(text) for text in _labels(label))
+
+
+# Не путать системную кнопку «Выключить» с «Выключить звук», перезапуском
+# приложения или обновлением вкладки. Проверяем и имена UI Automation.
+_PC = r"(?:пк|компьютер\w*|систем\w*|устройств\w*|windows|computer|pc|system|device)"
+_END = (
+    rf"(?:\s+{_PC}\b|\s+(?:button|menu item)\b"
+    r"""|(?:\s+(?:сейчас|немедленно|now|anyway))?\s*[.!?…»”'")]*$)"""
+)
+_REBOOT = re.compile(r"\b(?:перезагруз\w*|перезапуст\w*|перезапуск|restart|reboot)" + _END, re.IGNORECASE)
+_POWER_OFF = re.compile(
+    r"\b(?:выключ\w*|отключить питание|заверш(?:ить работу|ение работы)|shut\s*down|power\s*off)" + _END,
+    re.IGNORECASE,
+)
+
+
+def power_question(*labels: str) -> str:
+    """Распознанная кнопка питания требует ответа при любом уровне доступа Live."""
+    for label in labels:
+        for text in _labels(label):
+            if _REBOOT.search(text):
+                return "Перезагрузить компьютер?"
+            if _POWER_OFF.search(text):
+                return "Выключить компьютер?"
+    return ""
 
 
 def _risky_ui_text(text: str) -> bool:
@@ -93,7 +122,11 @@ def _risky_ui_text(text: str) -> bool:
 
 def risky_target(element: Element) -> bool:
     """Название поля («Отправить сообщение») описывает его назначение. Клик ставит туда курсор."""
-    return element.kind != "Edit" and (_risky_ui_text(element.name) or risky_label(element.automation_id))
+    return element.kind != "Edit" and (
+        _risky_ui_text(element.name)
+        or risky_label(element.automation_id)
+        or bool(power_question(element.name, element.automation_id))
+    )
 
 
 def risky_click_title(title: str) -> bool:

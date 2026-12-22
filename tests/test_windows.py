@@ -654,23 +654,26 @@ class TestScreen:
         finally:
             other.close()
 
-    def test_live_messenger_asks_only_before_sending(
-        self, form: Form, registry: ActionRegistry, capfd: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize("access", ["ask", "month", "full"])
+    def test_live_permissions_on_native_buttons(
+        self, form: Form, registry: ActionRegistry, capfd: pytest.CaptureFixture[str], access: str
     ) -> None:
-        """Настоящие кнопки Win32. Название второго шага не раскрывает действие кнопки."""
+        """Только кнопки тестового окна Win32. Реальные действия видны по подписи в окне."""
         import json
         from unittest.mock import Mock
 
         from assistant.actions.executor import ActionExecutor, StepStatus
+        from assistant.live.access import LiveAccess
         from assistant.live.desktop import Frame
         from assistant.live.runner import run_plan
         from assistant.live.task import LiveTask, Mode
         from assistant.safety.confirm import StaticConfirmer
         from assistant.safety.policy import SafetyPolicy
 
-        search, send = 106, 107
+        search, send, restart = 106, 107, 108
         form._control("BUTTON", "Поиск", 0, 160, 80, search)
         form._control("BUTTON", "Отправить", 0, 300, 80, send)
+        form._control("BUTTON", "Перезагрузка", 0, 440, 80, restart)
         pump(0.2)
         screen = Screen(WindowsDesktop(skip_own=False))
         frame = while_pumping(lambda: Frame.read(screen, vision=True))
@@ -678,10 +681,13 @@ class TestScreen:
         points = {e.name: frame.shot.to_shot(*e.rect.center) for e in frame.visible}
         steps = [
             {"kind": "click", "title": title, "at": points[button], "expect": {"kind": "none"}}
-            for title, button in (("Открыть поиск", "Поиск"), ("Далее", "Отправить"))
+            for title, button in (
+                ("Открыть поиск", "Поиск"), ("Далее", "Отправить"), ("Далее", "Перезагрузка")
+            )
         ]
         ask = StaticConfirmer(False)
-        executor = ActionExecutor(registry, SafetyPolicy(), ask, Mock())
+        policy = SafetyPolicy(live_access=LiveAccess().select(access))
+        executor = ActionExecutor(registry, policy, ask, Mock())
         task = LiveTask(Mode.ACT, "chat", threading.Event(), print, lambda: None, input_tick=lambda: None)
         result = while_pumping(
             lambda: run_plan(
@@ -696,13 +702,14 @@ class TestScreen:
         )
         pump(0.2)
         assert result.status == StepStatus.CANCELLED, result.text
-        assert form.clicked == [search]
-        assert len(ask.questions) == 1 and "Отправить" in ask.questions[0]
+        assert form.clicked == ([search] if access == "ask" else [search, send])
+        button = "Отправить" if access == "ask" else "Перезагрузка"
+        assert len(ask.questions) == 1 and button in ask.questions[0]
         if os.environ.get("GITHUB_ACTIONS"):
             with capfd.disabled():
                 print(
-                    "\n::notice title=Live / Windows::«Поиск» нажат без вопроса. "
-                    "Перед «Отправить» задан один вопрос. После отказа нажатия нет.",
+                    f"\n::notice title=Live / Windows ({access})::Единственный вопрос перед «{button}». "
+                    "После отказа нажатия нет.",
                     flush=True,
                 )
 

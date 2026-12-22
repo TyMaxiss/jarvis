@@ -143,6 +143,8 @@ def test_state_matches_interface(world: SimpleNamespace) -> None:
         "version",
         "phone_enabled",
         "live_task",
+        "live_access",
+        "live_access_until",
         "voice",
         "busy",
         "llm",
@@ -154,6 +156,7 @@ def test_state_matches_interface(world: SimpleNamespace) -> None:
         "update",
         "ui",
     }
+    assert state["live_access"] == "ask" and state["live_access_until"] == 0
     assert set(state["update"]) == {
         "supported",
         "version",
@@ -1243,3 +1246,20 @@ def test_live_mode_persists_and_only_current_task_accepts_controls(world: Simple
     controller.send_text("Сначала открой вторую вкладку")
     assert task.finish(False) == "Сначала открой вторую вкладку"
     assert world.bus.of("live_task")[-1]["phase"] == "cancelled"
+
+
+def test_live_access_applies_to_running_executor_without_restart(world: SimpleNamespace) -> None:
+    controller = world.controller
+    for mode in ("full", "month", "ask"):
+        result = controller.save_settings({"general": {"live_access": mode}})
+        assert result["ok"] and not result["restart"]
+        view = result["settings"]["general"]
+        assert view["live_access"] == mode
+        state = controller.state()
+        assert state["live_access"] == mode
+        assert state["live_access_until"] == view["live_access_until"]
+        access = world.executor.policy.live_access
+        assert access.effective == mode and access.expires_at == view["live_access_until"]
+        assert world.settings.load().general.live_access == access
+    assert not controller.save_settings({"general": {"live_access": {"mode": "full"}}})["ok"]
+    assert world.executor.policy.live_access.effective == "ask"

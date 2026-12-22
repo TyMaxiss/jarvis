@@ -12,19 +12,27 @@ from typing import Any
 from pydantic import ValidationError
 
 from assistant.actions.executor import ActionExecutor, PlannedStep, StepStatus
-from assistant.actions.input import press_hotkey, type_unicode
+from assistant.actions.input import parse_hotkey, press_hotkey, type_unicode
 from assistant.actions.registry import ActionError, ArgsError, UnknownActionError
 from assistant.actions.screen import INTERACTIVE, Element, Rect, Screen, WindowsDesktop, choose_element
 from assistant.live.desktop import Frame, Tree, changed_region, locate
 from assistant.live.highlight import highlight
 from assistant.live.plan import Expect, Plan, Step
-from assistant.live.risk import risky_click_title, risky_target
+from assistant.live.risk import power_question, risky_click_title, risky_target
 from assistant.live.task import LiveTask, Mode, RetryKey
 from assistant.safety.confirm import Confirmer
-from assistant.safety.policy import Verdict
+from assistant.safety.policy import Decision, Verdict, shell_rule
 
 _CHECK_SECONDS = 1.5
 _TEXT_FIELDS = {"Edit", "ComboBox", "Document"}
+_TERMINALS = {
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "windowsterminal.exe",
+    "conhost.exe",
+    "openconsole.exe",
+}
 
 
 @dataclass(frozen=True)
@@ -149,6 +157,31 @@ class _Bound:
         # _key_focus разрешит ввод только в проверенное поле.
         return _text_input(self.step) and self.target is not None and self.target.kind not in _TEXT_FIELDS
 
+    @cached_property
+    def terminal_decision(self) -> Decision | None:
+        if self.step.kind == "type" and self.frame.window.process.casefold() in _TERMINALS:
+            return shell_rule(self.step.text, live=True)
+        return None
+
+    @cached_property
+    def power_prompt(self) -> str:
+        """Проверяем действие Windows, даже когда в плане оно названо «Далее»."""
+        step = self.step
+        if self.terminal_decision:
+            return self.terminal_decision.required_question
+        if step.kind == "key" and parse_hotkey(step.text)[-1] in (0x0D, 0x20):
+            controls = tuple(e for e in self.frame.seen.elements if e.focused)
+        elif step.kind in ("click", "double_click"):
+            controls = self.point_controls
+        else:
+            return ""
+        if self.target:
+            controls = (self.target,)
+        for control in controls:
+            if control.kind != "Edit" and (prompt := power_question(control.name, control.automation_id)):
+                return prompt
+        return power_question(step.title)
+
     def click_risk(self) -> bool | None:
         if self.step.kind not in ("click", "double_click"):
             return None
@@ -209,6 +242,16 @@ class _Bound:
                 old_focus = next((e for e in frame.seen.elements if e.focused), None)
                 if old_focus != focused:
                     raise ActionError("Фокус окна изменился")
+            if (
+                step.kind == "key"
+                and focused
+                and focused.kind != "Edit"
+                and not target
+                and parse_hotkey(step.text)[-1] in (0x0D, 0x20)
+            ):
+                prompt = power_question(focused.name, focused.automation_id)
+                if prompt and prompt != self.power_prompt:
+                    raise ActionError("Фокус перешёл на кнопку питания. Нужен свежий экран")
             if step.kind == "type":
                 type_unicode(step.text, guard=self.guard)
             else:
@@ -288,7 +331,9 @@ def bind_click(screen: Screen, task: LiveTask, item: PlannedStep) -> tuple[Plann
         return f"Нажал {target.spoken()}"
 
     action = replace(item.action, func=perform, description=step.title)
-    bound = replace(item, action=action, live_click_risk=binding.click_risk())
+    bound = replace(
+        item, action=action, live_click_risk=binding.click_risk(), live_power_question=binding.power_prompt
+    )
     return bound, bound.sensitive_in_live() or binding.mandatory(), binding.question()
 
 
@@ -319,7 +364,10 @@ def run_plan(
     except (ActionError, ArgsError, UnknownActionError) as exc:
         return Outcome(StepStatus.FAILED, f"План отклонён до ввода. {exc}")
 
-    for item in prepared:
+    for item, binding in zip(prepared, bindings, strict=True):
+        terminal = binding.terminal_decision
+        if terminal and terminal.verdict == Verdict.FORBID:
+            return Outcome(StepStatus.FORBIDDEN, f"Ввод команды запрещён. {terminal.reason}")
         if executor.policy.evaluate(item.action, item.args).verdict == Verdict.FORBID:
             return Outcome(StepStatus.FORBIDDEN, f"Действие {item.action.name} запрещено настройками")
     start = task.present([step.title for step in plan.steps])
@@ -342,6 +390,7 @@ def run_plan(
             planned,
             action=replace(planned.action, func=binding.perform),
             live_click_risk=binding.click_risk(),
+            live_power_question=binding.power_prompt,
         )
         with binding.guide():
             result = executor.run(

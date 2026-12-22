@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from assistant.actions.files import resolve_user_path
 from assistant.actions.registry import Action, ActionError, Risk
+from assistant.live.access import LiveAccess
 
 
 class Verdict(StrEnum):
@@ -67,6 +68,11 @@ SHELL_DENYLIST: tuple[tuple[re.Pattern[str], str], ...] = tuple(
 
 
 _SHUTDOWN = Decision(Verdict.CONFIRM, required_question="Выключить компьютер?")
+_RESTART = Decision(Verdict.CONFIRM, required_question="Перезагрузить компьютер?")
+_SHELL_RESTART = re.compile(
+    r"\brestart-computer\b|\bshutdown(?:\.exe)?\b[^|;&\n]*?[-/](?:r|g)\b|\.reboot\s*\(",
+    re.IGNORECASE,
+)
 _SHELL_SHUTDOWN = re.compile(
     r"\b(?:stop-computer|win32shutdown(?:tracker)?|exitwindowsex|initiatesystemshutdown(?:ex)?[aw]?)\b"
     r"|\bshutdown(?:\.exe)?\b[^|;&\n]*?[-/](?:s|sg|p)\b"
@@ -75,14 +81,15 @@ _SHELL_SHUTDOWN = re.compile(
 )
 
 
-def _shell_rule(args: BaseModel) -> Decision | None:
-    """Запреты и вопрос о выключении действуют даже без обычных подтверждений."""
-    command = str(getattr(args, "command", ""))
+def shell_rule(command: str, *, live: bool = False) -> Decision | None:
+    """Одинаковая проверка для инструмента и ввода в распознанном терминале Live."""
     for pattern, what in SHELL_DENYLIST:
         if pattern.search(command):
             return Decision(Verdict.FORBID, f"опасная команда: {what}")
     if _SHELL_SHUTDOWN.search(command):
         return _SHUTDOWN
+    if live and _SHELL_RESTART.search(command):
+        return _RESTART
     return None
 
 
@@ -98,7 +105,6 @@ def _write_file_rule(args: BaseModel) -> Decision | None:
 # Правила, зависящие от аргументов: имя действия → функция, возвращающая решение или None.
 _ARG_RULES: dict[str, Callable[[BaseModel], Decision | None]] = {
     "close_app": _close_app_rule,
-    "run_shell": _shell_rule,
     "write_file": _write_file_rule,
 }
 
@@ -111,11 +117,19 @@ class SafetyPolicy:
     Args:
         forbidden_actions: имена действий, запрещённых настройками.
         confirm_powershell: запрашивать подтверждение PowerShell для команд с ПК.
+        live_access: режим подтверждений только при выполнении задач Live.
     """
 
-    def __init__(self, forbidden_actions: Iterable[str] = (), *, confirm_powershell: bool = False) -> None:
+    def __init__(
+        self,
+        forbidden_actions: Iterable[str] = (),
+        *,
+        confirm_powershell: bool = False,
+        live_access: LiveAccess | None = None,
+    ) -> None:
         self._forbidden = frozenset(forbidden_actions)
         self.confirm_powershell = confirm_powershell
+        self.live_access = live_access or LiveAccess()
 
     def base_risk(self, action: Action, *, confirm_powershell: bool | None = None) -> Risk:
         """Риск до проверки аргументов, общий для исполнителя и редактора команд."""
@@ -128,7 +142,7 @@ class SafetyPolicy:
         return action.risk
 
     def evaluate(
-        self, action: Action, args: BaseModel, *, confirm_powershell: bool | None = None
+        self, action: Action, args: BaseModel, *, confirm_powershell: bool | None = None, live: bool = False
     ) -> Decision:
         """Возвращает самое строгое из решений по уровню риска и по правилам аргументов."""
         risk = self.base_risk(action, confirm_powershell=confirm_powershell)
@@ -136,9 +150,14 @@ class SafetyPolicy:
             return Decision(Verdict.FORBID, "действие запрещено")
         if action.name == "shutdown":
             return _SHUTDOWN
+        if live and action.name == "restart":
+            return _RESTART
         decision = Decision(Verdict.CONFIRM if risk is Risk.CONFIRM else Verdict.ALLOW)
-        rule = _ARG_RULES.get(action.name)
-        extra = rule(args) if rule else None
+        if action.name == "run_shell":
+            extra = shell_rule(str(getattr(args, "command", "")), live=live)
+        else:
+            rule = _ARG_RULES.get(action.name)
+            extra = rule(args) if rule else None
         if extra and (extra.required_question or _SEVERITY[extra.verdict] > _SEVERITY[decision.verdict]):
             return extra
         return decision

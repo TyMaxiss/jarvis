@@ -30,6 +30,7 @@ from assistant.config import (
     format_validation_error,
     migrate_text,
 )
+from assistant.live.access import LiveAccess
 from assistant.llm import reasoning
 from assistant.llm.keys import clean_key, format_problem
 from assistant.llm.providers import CUSTOM_KEY_ENV, CUSTOM_PROFILE, CUSTOM_TITLE, provider_info
@@ -44,7 +45,7 @@ log = logging.getLogger(__name__)
 
 # Что интерфейс может менять через save_settings.
 UI_FIELDS: dict[str, frozenset[str]] = {
-    "general": frozenset({"name", "dry_run", "check_updates", "confirm_powershell"}),
+    "general": frozenset({"name", "dry_run", "check_updates", "confirm_powershell", "live_access"}),
     "voice": frozenset(
         {
             "enabled",
@@ -85,6 +86,7 @@ LIVE_FIELDS = frozenset(
     {
         ("general", "dry_run"),
         ("general", "confirm_powershell"),
+        ("general", "live_access"),
         ("general", "check_updates"),
         ("llm", "enabled"),
         ("llm", "auto_screen"),
@@ -205,6 +207,14 @@ class SettingsStore:
             for section, values in patch.items():
                 node = _section(data, section)
                 for key, value in values.items():
+                    if (section, key) == ("general", "live_access"):
+                        # Интерфейс выбирает режим, срок вычисляет только ПК.
+                        try:
+                            current = LiveAccess.model_validate(_plain(node.get(key, {})))
+                            node[key] = current.select(value).model_dump()
+                        except ValidationError as exc:
+                            raise SettingsError(["Неизвестный режим доступа к ПК в Live"]) from exc
+                        continue
                     node[key] = self._yaml_value(section, key, value)
 
         return self._write(change)
@@ -473,6 +483,11 @@ def llm_profiles_view(config: AppConfig, store: SettingsStore) -> list[dict[str,
     return views
 
 
+def live_access_view(access: LiveAccess) -> dict[str, str | int]:
+    mode = access.effective
+    return {"live_access": mode, "live_access_until": access.expires_at if mode == "month" else 0}
+
+
 def settings_view(config: AppConfig, store: SettingsStore, choices: Choices) -> dict[str, Any]:
     """Настройки в формате интерфейса (тип Settings в ui/src/lib/types.ts)."""
     general, voice, stt, tts = config.general, config.voice, config.stt, config.tts
@@ -491,6 +506,7 @@ def settings_view(config: AppConfig, store: SettingsStore, choices: Choices) -> 
             "dry_run": general.dry_run,
             "check_updates": general.check_updates,
             "confirm_powershell": general.confirm_powershell,
+            **live_access_view(general.live_access),
         },
         "voice": {
             "enabled": voice.enabled,

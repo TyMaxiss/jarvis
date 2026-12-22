@@ -141,7 +141,10 @@ function Hero({ state }: { state: AppState }) {
           </Button>
         </div>
       )}
-      {(voice.enabled || state.live_task.origin === 'phone') && <LivePanel task={state.live_task} live={voice.live} dryRun={state.dry_run} />}
+      {(voice.enabled || state.live_task.origin === 'phone') && (
+        <LivePanel task={state.live_task} live={voice.live} dryRun={state.dry_run}
+          access={state.live_access} until={state.live_access_until} />
+      )}
     </Card>
   )
 }

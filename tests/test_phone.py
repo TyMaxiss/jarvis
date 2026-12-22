@@ -21,6 +21,7 @@ import pytest
 
 from assistant.actions import closing
 from assistant.config import AppConfig
+from assistant.live.access import LiveAccess
 from assistant.phone import access, server
 from assistant.phone.access import Access, Interface
 from assistant.phone.server import PhoneServer, encode
@@ -1021,3 +1022,55 @@ def test_live_phone_navigation_then_send_needs_one_question(lan: SimpleNamespace
     assert not phone.until("result")["ok"]
     assert len(w.desktop.clicks) == 1 and not w.ask.questions
     assert sum(m["type"] == "confirm" for m in phone.items) == 1
+
+
+@pytest.mark.parametrize(
+    "access_mode,listen,asks",
+    [("full", "once", True), ("full", "live", False), ("month", "live", False), ("ask", "live", True)],
+)
+def test_phone_live_uses_pc_permission_only_in_live(
+    lan: SimpleNamespace, access_mode: str, listen: str, asks: bool
+) -> None:
+    lan.config.general.confirm_phone_actions = True
+    phone = lan.paired()
+    # Меняем разрешение после подключения. Значения из сообщения телефона его не меняют.
+    lan.pc._executor.policy.live_access = LiveAccess().select(access_mode)
+    phone.send("listen", mode=listen, live_controls=True, live_access="full")
+    phone.until("listening")
+    phone.say(5216)  # Локальная команда с confirm: true.
+    if asks:
+        question = phone.until("confirm")
+        phone.send("answer", question=question["question"], yes=False)
+    assert phone.until("result")["ok"] != asks
+    assert lan.actions == ([] if asks else ["time"])
+    assert sum(m["type"] == "confirm" for m in phone.items) == int(asks)
+
+
+@pytest.mark.parametrize("access_mode", ["month", "full"])
+def test_phone_full_live_sends_without_prompt_but_asks_before_restart(
+    lan: SimpleNamespace, access_mode: str
+) -> None:
+    from tests.llm_fakes import tool_reply
+    from tests.test_live_plan import World, coordinate_click, plan
+    from tests.test_screen import element
+
+    actions = plan(coordinate_click("Отправить", risky=True), coordinate_click("Далее", at=[150, 40]))
+    w = World(tool_reply(("run_plan", actions)), vision=True)
+    w.desktop.elements = [
+        element("Button", "Отправить", -590, 30),
+        element("Button", "Перезагрузка", -465, 30),
+    ]
+    lan.model.agent = w.agent
+    lan.stt.script[5253] = "Отправь сообщение и перезагрузи компьютер"
+    w.executor.policy.live_access = LiveAccess().select(access_mode)
+    phone = lan.paired()
+    phone.send("listen", mode="live", live_controls=True, live_mode="act")
+    phone.until("listening")
+    phone.say(5253)
+    question = phone.until("confirm")
+    assert question["text"].startswith("Перезагрузить компьютер?")
+    assert w.desktop.clicks == [(-580, 40, "left", False)]
+    phone.send("answer", question=question["question"], yes=False)
+    assert not phone.until("result")["ok"]
+    assert sum(m["type"] == "confirm" for m in phone.items) == 1
+    assert len(w.desktop.clicks) == 1 and not w.ask.questions

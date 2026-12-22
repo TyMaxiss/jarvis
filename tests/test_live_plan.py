@@ -20,6 +20,7 @@ from assistant.actions.registry import ActionRegistry
 from assistant.actions.screen import Element, Rect, Screen
 from assistant.config import LlmConfig
 from assistant.live import runner
+from assistant.live.access import LiveAccess
 from assistant.live.plan import plan_tool
 from assistant.live.task import LiveSession
 from assistant.llm.agent import Agent, AgentStatus
@@ -766,3 +767,102 @@ def test_opening_chat_mentions_future_send(title: str) -> None:
     w.desktop.elements = [element("ListItem", "Анна", 10, 10)]
     assert w.run().ok and not w.ask.questions
     assert w.desktop.pressed == w.desktop.elements
+
+
+@pytest.mark.parametrize("access", ["month", "full"])
+@pytest.mark.parametrize(
+    "name", ["Отправить", "Удалить", "Оплатить", "Выключить звук", "Перезагрузить вкладку"]
+)
+def test_explicit_live_grant_allows_sensitive_clicks(access: str, name: str) -> None:
+    click = coordinate_click("Далее", risky=True)
+    w = World(tool_reply(("run_plan", plan(click))), text_reply("Готово."), vision=True)
+    w.executor.policy.live_access = LiveAccess().select(access)
+    w.desktop.elements = [element("Button", name, -590, 30)]
+    assert w.run().ok and not w.ask.questions
+    assert w.desktop.clicks == [(-580, 40, "left", False)]
+
+
+@pytest.mark.parametrize("by_point", [False, True])
+@pytest.mark.parametrize(
+    "name,identity,prompt",
+    [
+        ("Перезагрузка", "", "Перезагрузить компьютер?"),
+        ("Завершение работы", "", "Выключить компьютер?"),
+        ("Далее", "btnRestartComputer", "Перезагрузить компьютер?"),
+        ("Shut down", "", "Выключить компьютер?"),
+        ("Shut down anyway", "", "Выключить компьютер?"),
+        ("Перезагрузить сейчас", "", "Перезагрузить компьютер?"),
+        ("Restart now", "", "Перезагрузить компьютер?"),
+        ("Далее", "btnShutDown", "Выключить компьютер?"),
+        ("Обновить и завершить работу", "", "Выключить компьютер?"),
+    ],
+)
+def test_power_buttons_always_ask_in_full_live(by_point: bool, name: str, identity: str, prompt: str) -> None:
+    click = coordinate_click("Далее") if by_point else {**step(1, name), "title": "Далее"}
+    w = World(tool_reply(("run_plan", plan(click))), vision=by_point)
+    w.executor.policy.live_access = LiveAccess(mode="full")
+    w.desktop.elements = [element("Button", name, -590, 30, automation_id=identity)]
+    assert w.run().status == AgentStatus.CANCELLED
+    assert len(w.ask.questions) == 1 and w.ask.questions[0].startswith(prompt)
+    assert name in w.ask.questions[0]
+    assert not w.desktop.clicks and not w.desktop.pressed
+
+
+@pytest.mark.parametrize("name,asks", [("Отправить", False), ("Перезагрузить", True)])
+def test_enter_checks_focused_control_in_full_live(
+    name: str, asks: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = {"kind": "key", "text": "Enter", "title": "Далее", "expect": {"kind": "none"}}
+    w = World(tool_reply(("run_plan", plan(key))), text_reply("Готово."))
+    w.executor.policy.live_access = LiveAccess(mode="full")
+    w.desktop.elements = [element("Button", name, 5, 5, focused=True)]
+    pressed = Mock()
+    monkeypatch.setattr(runner, "press_hotkey", pressed)
+    assert w.run().ok != asks
+    assert pressed.called != asks and len(w.ask.questions) == int(asks)
+
+
+def test_full_live_still_stops_if_target_moves() -> None:
+    press = step(1, "Отправить")
+    w = World(tool_reply(("run_plan", plan(press))), text_reply("Нужен новый экран."), vision=True)
+    w.executor.policy.live_access = LiveAccess(mode="full")
+    w.desktop.elements = [element("Button", "Отправить", -590, 30)]
+    original = w.desktop.screenshot
+
+    def change(hwnd: int) -> tuple[Rect, Image.Image]:
+        w.desktop.elements[0] = element("Button", "Удалить", -590, 30)
+        return original(hwnd)
+
+    w.desktop.screenshot = change  # type: ignore[method-assign]
+    assert w.run().steps[0].status == "failed"
+    assert not w.desktop.pressed and not w.ask.questions
+
+
+@pytest.mark.parametrize(
+    "process,command,prompt,typed",
+    [
+        ("WindowsTerminal.exe", "Restart-Computer", "Перезагрузить компьютер?", False),
+        ("cmd.exe", "shutdown /s /t 0", "Выключить компьютер?", False),
+        ("powershell.exe", "format D:", "", False),
+        ("pwsh.exe", "Get-Date", "", True),
+        ("notepad.exe", "Restart-Computer", "", True),
+    ],
+)
+def test_terminal_input_obeys_power_and_forbidden_rules_in_full_live(
+    monkeypatch: pytest.MonkeyPatch, process: str, command: str, prompt: str, typed: bool
+) -> None:
+    action = {"kind": "type", "text": command, "title": "Ввести строку", "expect": {"kind": "none"}}
+    payload = {**plan(action), "app": process}
+    w = World(tool_reply(("run_plan", payload)), text_reply("Готово."))
+    w.desktop.window = replace(NOTEPAD, process=process)
+    w.desktop.elements = [element("Document", "Текст", 20, 70, focused=True)]
+    w.executor.policy.live_access = LiveAccess(mode="full")
+    enter = Mock()
+    monkeypatch.setattr(runner, "type_unicode", enter)
+    result = w.run()
+    assert result.ok == typed and enter.called == typed
+    assert len(w.ask.questions) == int(bool(prompt))
+    if prompt:
+        assert w.ask.questions[0].startswith(prompt)
+    elif not typed:
+        assert result.steps[0].status == "forbidden"

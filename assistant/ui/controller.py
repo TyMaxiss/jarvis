@@ -49,6 +49,7 @@ from assistant.ui.settings import (
     SettingsError,
     SettingsStore,
     check_key,
+    live_access_view,
     needs_restart,
     settings_view,
     ui_view,
@@ -276,6 +277,7 @@ class UiController:
             "version": __version__,
             "phone_enabled": bool(self.phone and self.phone.enabled),
             "live_task": self.pipeline.live.snapshot(),
+            **live_access_view(config.general.live_access),
             "voice": {
                 "enabled": voice is not None,
                 "state": self._voice_state if voice is not None else "off",
@@ -956,6 +958,7 @@ class UiController:
         previous, self.config = self.config, config
         self.executor.dry_run = self._force_dry_run or config.general.dry_run
         self.executor.policy.confirm_powershell = config.general.confirm_powershell
+        self.executor.policy.live_access = config.general.live_access
         if self.speech is not None:
             self.speech.volume = config.tts.volume
         if self.voice is not None and config.voice.live_timeout != previous.voice.live_timeout:

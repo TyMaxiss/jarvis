@@ -188,6 +188,22 @@ describe('Управление задачей Live', () => {
     expect(call).not.toHaveBeenCalledWith('voice_live', true)
   })
 
+  it('показывает действующие права и меняет подсказку по окончании срока', async () => {
+    const state = await createMockApi(() => {}).get_state()
+    state.live_access = 'month'
+    state.live_access_until = Date.now() / 1000 + 1
+    const { rerender } = render(<Home state={state} onOpenSettings={() => {}} />)
+    const button = screen.getByRole('button', { name: 'Выполнить' })
+    expect(button.title).toBe(screen.getByText(/^Полный доступ до/).textContent)
+    vi.setSystemTime(state.live_access_until * 1000)
+    fireEvent.focus(window)
+    expect(button.title).toBe(screen.getByText(/спросит перед рискованным/).textContent)
+    rerender(<Home state={{ ...state, live_access: 'full' }} onOpenSettings={() => {}} />)
+    expect(button.title).toBe(screen.getByText(/^Полный доступ\. Джарвис спросит только/).textContent)
+    rerender(<Home state={{ ...state, live_access: 'full', dry_run: true }} onOpenSettings={() => {}} />)
+    expect(button.title).toBe(screen.getByText(/Включён пробный режим/).textContent)
+  })
+
   it('привязывает кнопки к задаче и номеру шага, оставляет микрофон включённым', async () => {
     const state = await createMockApi(() => {}).get_state()
     state.voice.live = true

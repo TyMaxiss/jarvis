@@ -22,6 +22,7 @@ from pydantic import (
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from assistant.live.access import LiveAccess
 from assistant.llm import opencode, reasoning
 
 log = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ class GeneralConfig(_Section):
     debug: bool = Field(False, description="Подробный лог, в том числе топ-3 кандидата матчера")
     check_updates: bool = Field(True, description="Раз в сутки проверять, не вышла ли новая версия")
     confirm_powershell: bool = Field(False, description="Подтверждать команды PowerShell на ПК")
+    live_access: LiveAccess = Field(default_factory=LiveAccess, description="Доступ к ПК только в Live")
     phone_address: str = Field("", description="Локальный IPv4 для доступа с телефона. Пусто — выключен")
     confirm_phone_actions: bool = Field(
         False, description="Подтверждать рискованные действия на телефоне. Выключение подтверждается всегда"

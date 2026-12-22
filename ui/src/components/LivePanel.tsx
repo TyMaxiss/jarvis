@@ -1,7 +1,8 @@
 import { ArrowRight, Check, CircleAlert, ListOrdered, MousePointer2, Navigation, Pause, Play, Send, Smartphone, Square } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { call } from '../lib/bridge'
-import type { LiveControl, LiveMode, LiveTask } from '../lib/types'
+import type { LiveAccessMode, LiveControl, LiveMode, LiveTask } from '../lib/types'
+import { useLiveAccess } from '../lib/useLiveAccess'
 import { Button, TextInput, cx } from './ui'
 
 const modes = [
@@ -21,7 +22,21 @@ function heading(task: LiveTask): string {
   return task.index ? 'Выполняю задачу' : 'Обрабатываю запрос…'
 }
 
-export function LivePanel({ task, live, dryRun }: { task: LiveTask; live: boolean; dryRun: boolean }) {
+function actionHint(access: LiveAccessMode, until: number, dryRun: boolean) {
+  if (dryRun) return 'Включён пробный режим. Джарвис только покажет действия.'
+  if (access === 'ask') return modes[0].hint
+  const when = access === 'month' ? ' до ' + new Date(until * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }) : ''
+  return `Полный доступ${when}. Джарвис спросит только перед выключением и перезагрузкой ПК.`
+}
+
+export function LivePanel({ task, live, dryRun, access, until }: {
+  task: LiveTask
+  live: boolean
+  dryRun: boolean
+  access: LiveAccessMode
+  until: number
+}) {
+  const hint = actionHint(useLiveAccess(access, until), until, dryRun)
   const running = ['running', 'paused', 'guide'].includes(task.phase)
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState('')
@@ -66,9 +81,9 @@ export function LivePanel({ task, live, dryRun }: { task: LiveTask; live: boolea
       ) : (
         <>
           <div role="group" aria-label="Действия в Live" className="inline-flex max-w-full flex-wrap gap-1 rounded-xl border border-line bg-surface-2 p-1">
-            {modes.map(({ id, icon: Icon, label, hint }) => (
+            {modes.map(({ id, icon: Icon, label, hint: description }) => (
               <button
-                type="button" key={id} title={hint} aria-pressed={task.mode === id}
+                type="button" key={id} title={id === 'act' ? hint : description} aria-pressed={task.mode === id}
                 onClick={() => void choose(id)} disabled={saving || running}
                 className={cx(
                   'inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium transition disabled:cursor-default',
@@ -80,7 +95,7 @@ export function LivePanel({ task, live, dryRun }: { task: LiveTask; live: boolea
             ))}
           </div>
           {problem && <p role="alert" className="mt-2 text-[13px] text-danger">{problem}</p>}
-          {!running && <p className="mt-2 text-[12.5px] text-muted">{dryRun && task.mode === 'act' ? 'Включён пробный режим. Джарвис только покажет действия.' : mode.hint}</p>}
+          {!running && <p className="mt-2 text-[12.5px] text-muted">{mode.id === 'act' ? hint : mode.hint}</p>}
         </>
       )}
 

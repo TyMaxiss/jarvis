@@ -113,6 +113,22 @@ try {
 
   const autoScreen = main.getByRole('switch', { name: 'Автоматически показывать экран' })
   const askShell = main.getByRole('switch', { name: 'Подтверждать команды PowerShell' })
+  const access = main.getByRole('radiogroup', { name: 'Доступ к ПК в Live' })
+  const liveAccess = async () => main.evaluate(async () => (await window.pywebview.api.get_settings()).general)
+  const setAccess = async (name) => {
+    await access.getByRole('radio', { name }).click()
+    await access.getByRole('radio', { name, checked: true }).waitFor()
+    return liveAccess()
+  }
+  results.accessDefault = await access.getByRole('radio', { name: 'Спрашивать' }).isChecked()
+  const month = await setAccess('На 30 дней')
+  results.accessSeconds = month.live_access_until - Math.floor(Date.now() / 1000)
+  await main.getByText(/Затем включится «Спрашивать»/).waitFor()
+  await access.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await main.screenshot({ path: `${shots}/e2e-live-access.png`, animations: 'disabled' })
+  const full = await setAccess('Полный доступ')
+  results.fullAccess = full.live_access === 'full' && full.live_access_until === 0
+  await setAccess('Спрашивать')
   results.screenDefaults = await autoScreen.isChecked() && !(await askShell.isChecked())
   await autoScreen.evaluate(el => el.scrollIntoView({ block: 'center' }))
   await main.screenshot({ path: `${shots}/e2e-security.png` })

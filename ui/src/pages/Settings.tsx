@@ -1,5 +1,6 @@
 import {
   AudioLines,
+  Clock3,
   ExternalLink,
   Eye,
   EyeOff,
@@ -22,6 +23,7 @@ import { Button, Card, CardTitle, cx, Field, IconButton, inputClass, Select, Sli
 import { call } from '../lib/bridge'
 import type {
   KeyedEngine,
+  LiveAccessMode,
   OverlayStyle,
   SaveResult,
   Settings,
@@ -30,6 +32,7 @@ import type {
   TtsKey,
   UpdateState,
 } from '../lib/types'
+import { useLiveAccess } from '../lib/useLiveAccess'
 import { LlmSection, type PendingSave } from './LlmSection'
 import { UpdatesCard } from './Updates'
 
@@ -39,6 +42,7 @@ type Section = 'general' | 'voice' | 'stt' | 'tts' | 'ui' | 'llm'
 function useSettings() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [restart, setRestart] = useState(false)
+  const [changingAccess, setChangingAccess] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
   const timers = useRef(new Map<string, { id: number; flush: () => void }>())
   const writes = useRef(Promise.resolve())
@@ -59,13 +63,23 @@ function useSettings() {
 
   // Записываем по порядку. Успех одного поля не скрывает ошибку другого.
   const enqueue = useCallback((key: string, patch: SettingsPatch) => {
+    if (patch.general?.live_access) setChangingAccess(true)
     pending.current.set(key, { patch })
     writes.current = writes.current.then(async () => {
       const result = await call('save_settings', patch)
       if (result?.ok && result.restart) setRestart(true)
       const current = pending.current.get(key)
       if (current?.patch !== patch) return
-      if (result?.ok) pending.current.delete(key)
+      // Режим и точную дату показываем только после ответа ПК. Другие
+      // настройки могут уже иметь более новые значения в очереди.
+      if (patch.general?.live_access) {
+        setChangingAccess(false)
+        if (result?.settings) {
+          const { live_access, live_access_until } = result.settings.general
+          setSettings(prev => prev && { ...prev, general: { ...prev.general, live_access, live_access_until } })
+        }
+      }
+      if (result?.ok && (!patch.general?.live_access || result.settings)) pending.current.delete(key)
       else current.error = result?.errors.join(' ') || 'Не удалось сохранить настройки'
       setErrors([...pending.current.values()].flatMap((item) => item.error ? [item.error] : []))
     })
@@ -74,7 +88,8 @@ function useSettings() {
   const flush = useCallback(async () => {
     for (const entry of timers.current.values()) entry.flush()
     for (const [key, entry] of pending.current) {
-      if (entry.error) enqueue(key, entry.patch)
+      // Кнопка «Сохранить» не должна повторно выдавать права после ошибки.
+      if (entry.error && !entry.patch.general?.live_access) enqueue(key, entry.patch)
     }
     await writes.current
     return pending.current.size === 0
@@ -96,12 +111,57 @@ function useSettings() {
     [enqueue],
   )
 
-  return { settings, setSettings, update, applyProfile, restart, errors, enqueue, flush }
+  return { settings, setSettings, update, applyProfile, restart, errors, enqueue, flush, changingAccess }
+}
+
+function LiveAccessField({ mode, until, busy, onSelect }: {
+  mode: LiveAccessMode
+  until: number
+  busy: boolean
+  onSelect: (mode: LiveAccessMode) => void
+}) {
+  const active = useLiveAccess(mode, until)
+  const deadline = new Date(until * 1000)
+  return (
+    <Field
+      label="Доступ к ПК в Live"
+      hint="Для режима «Выполнить» на ПК и привязанном телефоне. Выбор действует сразу."
+      stacked
+    >
+      <div className="flex min-w-0 flex-col items-start gap-2.5">
+        <Segmented<LiveAccessMode>
+          label="Доступ к ПК в Live"
+          value={active}
+          disabled={busy}
+          options={[
+            { value: 'ask', title: 'Спрашивать' },
+            { value: 'month', title: 'На 30 дней' },
+            { value: 'full', title: 'Полный доступ' },
+          ]}
+          onChange={onSelect}
+        />
+        <div aria-live="polite" className="space-y-1.5 text-[12.5px] leading-relaxed text-muted">
+          {active === 'month' && (
+            <p className="flex items-center gap-1.5 text-accent">
+              <Clock3 size={14} className="shrink-0" />
+              <span>До {deadline.toLocaleString('ru-RU', { dateStyle: 'long', timeStyle: 'short' })}. Затем включится «Спрашивать».</span>
+            </p>
+          )}
+          <p>
+            {active === 'ask'
+              ? 'Джарвис спрашивает перед рискованными действиями. С полным доступом или доступом на 30 дней нейросеть сможет отправлять сообщения, удалять файлы и оплачивать покупки без вопроса.'
+              : 'Джарвис и нейросеть могут отправлять сообщения, удалять файлы и оплачивать покупки без вопроса.'}
+            {' '}Выключение и перезагрузку ПК всегда нужно подтверждать.
+          </p>
+        </div>
+      </div>
+    </Field>
+  )
 }
 
 /** Настройки; updates — состояние обновлений из AppState (раздел «Обновления»). */
 export function SettingsPage({ updates }: { updates: UpdateState }) {
-  const { settings, setSettings, update, applyProfile, restart, errors, enqueue, flush } = useSettings()
+  const { settings, setSettings, update, applyProfile, restart, errors, enqueue, flush, changingAccess } = useSettings()
   const profile = useRef<PendingSave>(null)
   const voiceKey = useRef<PendingSave>(null)
   const [saving, setSaving] = useState(false)
@@ -488,6 +548,12 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
 
       <Card>
         <CardTitle icon={<ShieldCheck size={16} />} title="Безопасность и файлы" />
+        <LiveAccessField
+          mode={general.live_access}
+          until={general.live_access_until}
+          busy={changingAccess}
+          onSelect={live_access => enqueue('general:live_access', { general: { live_access } })}
+        />
         <Field
           label="Автоматически показывать экран"
           hint="При каждом обращении к модели с ПК или телефона она получает описание окна, а если работает с изображениями — и снимок монитора. В Live данные обновляются при пересмотре плана. Отдельные шаги проверяются на ПК. Облачный сервис может увидеть личные данные и взять плату за изображение. Если выключить, экран доступен только по просьбе."
@@ -497,7 +563,7 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
         </Field>
         <Field
           label="Подтверждать команды PowerShell"
-          hint="Без подтверждения команды с ПК и шаги модели выполняются сразу и могут менять файлы. Выключение ПК нужно подтвердить всегда. Запросы с телефона настраиваются на вкладке «Телефон»."
+          hint="Действует для команд с ПК, включая шаги нейросети. В Live с полным или временным доступом команды PowerShell выполняются сразу. Для разовых команд с телефона есть отдельная настройка на вкладке «Телефон»."
         >
           <Toggle label="Подтверждать команды PowerShell" checked={general.confirm_powershell}
             onChange={(confirm_powershell) => update('general', { confirm_powershell })} />

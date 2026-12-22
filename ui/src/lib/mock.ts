@@ -284,6 +284,7 @@ function makeState(): AppState {
   const params = new URLSearchParams(window.location.search) // ?theme=light, ?style=orb
   return {
     name: 'Джарвис',
+    live_access: 'ask', live_access_until: 0,
     live_task: { id: '', mode: 'act', phase: 'idle', note: '', steps: [], index: 0 },
     version: '0.6.0',
     voice: {
@@ -349,7 +350,10 @@ export const mockRelease: UpdateInfo = {
 
 function makeSettings(state: AppState): Settings {
   return {
-    general: { name: 'джарвис', dry_run: state.dry_run, confirm_powershell: false, check_updates: true, autostart: false },
+    general: {
+      name: 'джарвис', dry_run: state.dry_run, confirm_powershell: false, check_updates: true, autostart: false,
+      live_access: 'ask', live_access_until: 0,
+    },
     voice: {
       enabled: true,
       wake_word: true,
@@ -498,6 +502,12 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
       return structuredClone(settings)
     },
     async save_settings(patch: SettingsPatch) {
+      const mode = patch.general?.live_access
+      if (mode) {
+        const now = Math.floor(Date.now() / 1000)
+        if (mode !== 'month') settings.general.live_access_until = 0
+        else if (settings.general.live_access_until <= now) settings.general.live_access_until = now + 30 * 86400
+      }
       settings = {
         ...settings,
         general: { ...settings.general, ...patch.general },
@@ -509,6 +519,8 @@ export function createMockApi(emit: (event: AssistantEvent) => void): AssistantA
       }
       state.voice.live_timeout = settings.voice.live_timeout
       state.dry_run = settings.general.dry_run
+      state.live_access = settings.general.live_access
+      state.live_access_until = settings.general.live_access_until
       state.llm.enabled = settings.llm.enabled
       phone.screen_mode = state.llm.screen_mode = !state.llm.enabled || state.dry_run
         ? 'off' : settings.llm.auto_screen ? 'image' : 'request'

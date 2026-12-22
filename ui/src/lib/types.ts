@@ -240,6 +240,8 @@ export interface LiveTask {
 
 export interface AppState {
   live_task: LiveTask
+  live_access: LiveAccessMode
+  live_access_until: number
   phone_enabled?: boolean
   name: string
   version: string
@@ -316,11 +318,15 @@ export interface TtsKey {
   from_system: boolean // задан переменной Windows, а не сохранён в .env
 }
 
+export type LiveAccessMode = 'ask' | 'month' | 'full'
+
 export interface Settings {
   general: {
     name: string
     dry_run: boolean
     confirm_powershell: boolean
+    live_access: LiveAccessMode
+    live_access_until: number // срок назначает ПК, время Unix в секундах
     check_updates: boolean // раз в сутки проверять, не вышла ли новая версия
     autostart: boolean | null // null — автозапуск недоступен
   }
@@ -371,8 +377,11 @@ export interface Settings {
 }
 
 export type SettingsPatch = {
-  [K in keyof Omit<Settings, 'choices' | 'llm' | 'tts_keys'>]?: Partial<Settings[K]>
-} & { llm?: { enabled?: boolean; auto_screen?: boolean } }
+  [K in keyof Omit<Settings, 'general' | 'choices' | 'llm' | 'tts_keys'>]?: Partial<Settings[K]>
+} & {
+  general?: Partial<Omit<Settings['general'], 'live_access_until'>>
+  llm?: { enabled?: boolean; auto_screen?: boolean }
+}
 
 export interface SaveResult {
   ok: boolean

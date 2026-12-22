@@ -226,7 +226,10 @@ def test_settings_view_matches_interface(settings: SettingsStore) -> None:
     view = settings_view(config, settings, Choices(microphones=[(1, "Микрофон (Realtek)"), (3, "USB Audio")]))
     # Ключи — как в типе Settings в ui/src/lib/types.ts.
     assert set(view) == {"general", "voice", "stt", "tts", "tts_keys", "llm", "ui", "choices"}
-    assert set(view["general"]) == {"name", "dry_run", "check_updates", "confirm_powershell"}
+    assert set(view["general"]) == {
+        "name", "dry_run", "check_updates", "confirm_powershell", "live_access", "live_access_until"
+    }
+    assert view["general"]["live_access"] == "ask" and view["general"]["live_access_until"] == 0
     assert view["general"]["confirm_powershell"] is False
     assert view["llm"]["auto_screen"] is True
     assert set(view["voice"]) == {
@@ -300,3 +303,55 @@ def test_piper_voices_are_found_next_to_current(tmp_path: Path) -> None:
     assert voices["models/piper/ru_RU-irina-medium.onnx"] == "Ирина"
     assert voices["models/piper/ru_RU-dmitri-medium.onnx"] == "Дмитрий"
     assert voices["models/piper/en_US-amy-low.onnx"] == "Amy"
+
+
+def test_live_month_is_computed_once_on_pc_and_expires(
+    settings: SettingsStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1_800_000_000
+    monkeypatch.setattr("assistant.live.access.time", lambda: now)
+    patch = {"general": {"live_access": "month"}}
+    assert not needs_restart(patch)
+    granted = settings.update(patch).general.live_access
+    until = now + 30 * 86400
+    assert granted.effective == "month" and granted.expires_at == until
+    now += 86_400
+    assert settings.update({"general": {"dry_run": True}}).general.live_access == granted
+    assert settings.update(patch).general.live_access == granted
+    reloaded = settings.load()
+    assert reloaded.general.live_access == granted
+    now = until - 1
+    assert settings_view(reloaded, settings, Choices())["general"]["live_access_until"] == until
+    now = until
+    assert granted.effective == "ask"
+    view = settings_view(reloaded, settings, Choices())["general"]
+    assert view["live_access"] == "ask" and view["live_access_until"] == 0
+    assert settings.load().general.live_access.effective == "ask"
+    renewed = settings.update(patch).general.live_access
+    assert renewed.effective == "month" and renewed.expires_at == now + 30 * 86400
+    for mode in ("full", "ask"):
+        changed = settings.update({"general": {"live_access": mode}}).general.live_access
+        assert changed.effective == mode and changed.expires_at == 0
+        assert settings.load().general.live_access == changed
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"live_access_until": 2_000_000_000},
+        {"live_access": {"mode": "month", "expires_at": 2_000_000_000}},
+        {"live_access": "unexpected"},
+        {"live_access": True},
+    ],
+)
+def test_settings_cannot_supply_an_access_deadline(settings: SettingsStore, values: dict) -> None:
+    with pytest.raises(SettingsError):
+        settings.update({"general": values})
+    assert settings.load().general.live_access.effective == "ask"
+
+
+def test_old_config_and_incomplete_month_use_regular_confirmations() -> None:
+    assert AppConfig().general.live_access.effective == "ask"
+    for extra in ({}, {"expires_at": 1}, {"expires_at": 10**12}):
+        config = AppConfig.model_validate({"general": {"live_access": {"mode": "month", **extra}}})
+        assert config.general.live_access.effective == "ask"

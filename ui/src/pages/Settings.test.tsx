@@ -26,6 +26,58 @@ async function renderPage() {
   })
 }
 
+describe('Доступ к ПК в Live', () => {
+  it('применяет режим без перезапуска, срок приходит с ПК и не продлевается при записи других настроек', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-22T12:00:00Z'))
+      await renderPage()
+      expect(screen.getByRole('radio', { name: 'Спрашивать', checked: true })).toBeTruthy()
+      await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'На 30 дней' })) })
+      expect(call).toHaveBeenCalledWith('save_settings', { general: { live_access: 'month' } })
+      expect(screen.getByText(/Затем включится «Спрашивать»/)).toBeTruthy()
+      const end = (await api.get_settings()).general.live_access_until
+      expect(end * 1000).toBe(Date.now() + 30 * 86400_000)
+      // Переводим системное время, не прокручивая месяц работы индикатора микрофона.
+      vi.setSystemTime((end - 1) * 1000)
+      await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Подтверждать команды PowerShell' })) })
+      expect((await api.get_settings()).general.live_access_until).toBe(end)
+      cleanup()
+      await renderPage()
+      expect(screen.getByRole('radio', { name: 'На 30 дней', checked: true })).toBeTruthy()
+      await act(async () => { vi.advanceTimersByTime(1000) })
+      expect(screen.getByRole('radio', { name: 'Спрашивать', checked: true })).toBeTruthy()
+      expect(screen.queryByText(/Затем включится/)).toBeNull()
+      await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Полный доступ' })) })
+      expect(screen.getByRole('radio', { name: 'Полный доступ', checked: true })).toBeTruthy()
+      expect((await api.get_settings()).general.live_access_until).toBe(0)
+      await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Спрашивать' })) })
+      expect((await api.get_settings()).general.live_access).toBe('ask')
+      expect(screen.queryByRole('button', { name: 'Перезапустить' })).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('при ошибке оставляет прежний режим и не повторяет выдачу прав через общую кнопку сохранения', async () => {
+    await renderPage()
+    const write = api.save_settings
+    api.save_settings = async () => ({ ok: false, errors: ['Ошибка записи прав'], restart: false, settings: null })
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Полный доступ' })) })
+    expect(screen.getByRole('alert').textContent).toContain('Ошибка записи прав')
+    expect(screen.getByRole('radio', { name: 'Спрашивать', checked: true })).toBeTruthy()
+    api.save_settings = write
+    call.mockClear()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Сохранить' })) })
+    expect(call).not.toHaveBeenCalledWith('save_settings', { general: { live_access: 'full' } })
+    expect((await api.get_settings()).general.live_access).toBe('ask')
+    expect(screen.queryByText('Изменения сохранены')).toBeNull()
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Полный доступ' })) })
+    expect(screen.getByRole('radio', { name: 'Полный доступ', checked: true })).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
 describe('SettingsPage', () => {
   it('сразу сохраняет автоматический показ экрана и подтверждения PowerShell по отдельности', async () => {
     await renderPage()

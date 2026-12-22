@@ -598,7 +598,9 @@ def build_core(
     screen = Screen()
     registry = build_registry(config, index, speaker, alarms, screen)
     journal_file = log_dir / config.logging.journal
-    policy = SafetyPolicy(confirm_powershell=config.general.confirm_powershell)
+    policy = SafetyPolicy(
+        confirm_powershell=config.general.confirm_powershell, live_access=config.general.live_access
+    )
     executor = ActionExecutor(
         registry, policy, confirmer, ActionJournal(journal_file, masker), dry_run=dry_run
     )
