@@ -56,6 +56,10 @@ if sys.platform == "win32":
         wintypes.UINT,
         wintypes.UINT,
     )
+    user32.MsgWaitForMultipleObjectsEx.argtypes = (
+        wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
+    )
+    user32.MsgWaitForMultipleObjectsEx.restype = wintypes.DWORD
     user32.TranslateMessage.argtypes = (ctypes.POINTER(wintypes.MSG),)
     user32.DispatchMessageW.argtypes = (ctypes.POINTER(wintypes.MSG),)
 
@@ -97,7 +101,7 @@ WM_COMMAND = 0x0111
 PM_REMOVE = 0x0001
 
 
-def pump(seconds: float = 0.4) -> None:
+def pump(seconds: float = 0.4, *, events: bool = False) -> None:
     """Обрабатывает сообщения окон этого потока (ввод с клавиатуры приходит сюда)."""
     msg = wintypes.MSG()
     deadline = time.monotonic() + seconds
@@ -105,7 +109,12 @@ def pump(seconds: float = 0.4) -> None:
         while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
-        time.sleep(0.01)
+        if events:
+            # Как обычное окно Windows, сразу отвечаем на синхронные запросы UI Automation.
+            timeout = max(0, int((deadline - time.monotonic()) * 1000))
+            user32.MsgWaitForMultipleObjectsEx(0, None, timeout, 0x04FF, 0x0004)
+        else:
+            time.sleep(0.01)
 
 
 def create_window(class_name: str, title: str, style: int = 0) -> int:
@@ -491,7 +500,7 @@ class Form:
         user32.UnregisterClassW(self.class_name, self.instance)
 
 
-def while_pumping[T](work: Callable[[], T], timeout: float = 30) -> T:
+def while_pumping[T](work: Callable[[], T], timeout: float = 30, *, events: bool = False) -> T:
     """Выполняет work в другом потоке, а этот обрабатывает сообщения окон.
 
     UI Automation спрашивает окна теста сообщениями: если поток окна ждёт, ответ не придёт.
@@ -508,7 +517,7 @@ def while_pumping[T](work: Callable[[], T], timeout: float = 30) -> T:
     thread.start()
     deadline = time.monotonic() + timeout
     while thread.is_alive() and time.monotonic() < deadline:
-        pump(0.05)
+        pump(0.05, events=events)
     assert not thread.is_alive(), "действие не закончилось"
     if "error" in box:
         raise box["error"]
@@ -781,13 +790,16 @@ class TestScreen:
                     flush=True,
                 )
 
+    @pytest.mark.parametrize("events", [False, True])
     def test_live_new_control_in_one_plan_on_windows(
-        self, form: Form, registry: ActionRegistry, capfd: pytest.CaptureFixture[str]
+        self, form: Form, registry: ActionRegistry, capfd: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch, events: bool,
     ) -> None:
         """Второй элемент невидим во время планирования. Обе команды выполняет UI Automation."""
         from unittest.mock import Mock, patch
 
         from assistant.actions.executor import ActionExecutor
+        from assistant.actions.screen import _Uia
         from assistant.config import LlmConfig
         from assistant.live.desktop import Frame
         from assistant.live.task import LiveTask, Mode
@@ -799,10 +811,26 @@ class TestScreen:
         from tests.llm_fakes import FakeOpenAI, factory_for, tool_reply
         from tests.test_live_plan import step
 
+        samples: list[str] = []
+
+        def measure(name: str) -> None:
+            method = getattr(_Uia, name)
+
+            def timed(*args: Any, **kwargs: Any) -> Any:
+                start = time.perf_counter()
+                try:
+                    return method(*args, **kwargs)
+                finally:
+                    samples.append(f"{name}={1000 * (time.perf_counter() - start):.0f}")
+
+            monkeypatch.setattr(_Uia, name, timed)
+
+        for operation in ("__init__", "elements", "press", "close"):
+            measure(operation)
         times: list[float] = []
 
         def reveal(control: int) -> None:
-            times.append(time.monotonic())
+            times.append(time.perf_counter())
             if control == Form.SAVE:
                 winapi.api().ShowWindow(form.remember, 5)
 
@@ -836,7 +864,9 @@ class TestScreen:
             patch.object(desktop, "live_elements", wraps=desktop.live_elements) as reads,
             patch.object(desktop, "press", wraps=desktop.press) as presses,
         ):
-            result = while_pumping(lambda: agent.run("Сохрани и запомни меня", task=task, live=True))
+            result = while_pumping(
+                lambda: agent.run("Сохрани и запомни меня", task=task, live=True), events=events,
+            )
         assert result.ok and result.requests == len(fake.requests) == 1
         assert speaker.said == ["Флажок установлен."] and not ask.questions
         assert form.clicked == [Form.SAVE, Form.REMEMBER] and form.checked()
@@ -847,7 +877,8 @@ class TestScreen:
                 print(
                     "\n::notice title=Live / UI Automation::Win32. Первый клик открыл вторую цель. "
                     f"Один запрос (имитация), 0 снимков, {reads.call_count + presses.call_count} обходов. "
-                    f"Между WM_COMMAND на раннере {(times[1] - times[0]) * 1000:.0f} мс.",
+                    f"Между WM_COMMAND {(times[1] - times[0]) * 1000:.0f} мс. "
+                    f"events={events}. {' '.join(samples)}",
                     flush=True,
                 )
 
