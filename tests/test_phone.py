@@ -975,6 +975,7 @@ def test_live_phone_plan_rechecks_risk_after_pause(lan: SimpleNamespace, name: s
     from tests.test_screen import element
 
     disguised = {**step(1, name), "title": "Продолжить", "risky": False}
+    lan.config.llm.live_view = "image"
     w = World(tool_reply(("run_plan", plan(disguised))), vision=True)
     button = element("Button", name, 5, 5)
     w.desktop.elements = [button]
@@ -1006,6 +1007,7 @@ def test_live_phone_navigation_then_send_needs_one_question(lan: SimpleNamespace
     from tests.test_screen import element
 
     actions = plan(coordinate_click(), coordinate_click("Далее", at=[150, 40]))
+    lan.config.llm.live_view = "image"
     w = World(tool_reply(("run_plan", actions)), vision=True)
     w.desktop.elements = [element("Button", "Поиск", -590, 30), element("Button", "Отправить", -465, 30)]
     lan.model.agent = w.agent
@@ -1080,6 +1082,7 @@ def test_phone_full_live_sends_without_prompt_but_asks_before_restart(
     from tests.test_screen import element
 
     actions = plan(coordinate_click("Отправить", risky=True), coordinate_click("Далее", at=[150, 40]))
+    lan.config.llm.live_view = "image"
     w = World(tool_reply(("run_plan", actions)), text_reply("Готово."), vision=True)
     w.desktop.elements = [
         element("Button", "Отправить", -590, 30),
@@ -1105,6 +1108,7 @@ def test_phone_live_uses_fresh_screen_without_second_utterance(lan: SimpleNamesp
     from tests.llm_fakes import tool_reply
     from tests.test_live_plan import FIRST, SECOND, TWO, World
 
+    lan.config.llm.live_view = "image"
     w = World(tool_reply(("refresh_screen", {"wait_ms": 0})), tool_reply(("run_plan", TWO)), vision=True)
     lan.model.agent = w.agent
     lan.stt.script[5253] = "Включи сетку и примени параметры"
@@ -1118,3 +1122,37 @@ def test_phone_live_uses_fresh_screen_without_second_utterance(lan: SimpleNamesp
     assert w.desktop.pressed == [FIRST, SECOND] and w.desktop.frames == 2
     assert len(w.fake.requests) == 2 and "data:image/" in str(w.fake.requests[1]["messages"])
     assert "data:image/" not in str(phone.items)
+
+
+def test_phone_live_uses_pc_view_and_handles_a_new_button_in_one_plan(lan: SimpleNamespace) -> None:
+    from tests.llm_fakes import tool_reply
+    from tests.test_live_fast import reveal
+    from tests.test_live_plan import FIRST, SECOND, World
+
+    w = World(tool_reply(("run_plan", reveal())), vision=True)
+    w.desktop.elements = [FIRST]
+
+    def show_button() -> None:
+        w.desktop.elements.append(SECOND)
+        w.desktop.after = None
+
+    w.desktop.after = show_button
+    lan.model.agent = w.agent
+    lan.stt.script[5253] = "Включи сетку и примени параметры"
+    phone = lan.paired()
+    phone.send("listen", mode="live", live_controls=True, live_mode="act")
+    assert phone.until("listening")["live"]
+    assert lan.config.llm.live_view == w.agent.settings.live_view == "auto"
+    phone.say(5253)
+    assert phone.until("result")["ok"]
+    assert phone.until("listening")["live"]
+    assert w.desktop.pressed == [FIRST, SECOND] and not w.desktop.frames and len(w.fake.requests) == 1
+    assert "data:image/" not in str(w.fake.requests) + str(phone.items)
+    lan.config.llm.live_view = "tree"
+    lan.host.refresh_screen()
+    assert phone.until("pong")["screen_mode"] == "text"
+    assert w.agent.settings.live_view == "tree"
+    lan.config.llm.live_view = "image"
+    lan.host.refresh_screen()
+    assert phone.until("pong")["screen_mode"] == "image"
+    assert w.agent.settings.live_view == "image"

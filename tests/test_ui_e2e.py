@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 
+from assistant import __version__
 from assistant.actions.executor import ActionExecutor
 from assistant.actions.registry import ActionRegistry
 from assistant.audio.vad import SpeechSegmenter
@@ -306,6 +307,7 @@ def test_interface_with_real_python(
 
     # Главная: состояние пришло из Python.
     assert "Жду" in results["heading"] and results["llmCard"] == "DeepSeek"
+    assert results["sidebarVersion"] == f"v{__version__}" and not results["duplicateVoiceStatus"]
     assert results["phoneQR"] and results["phoneCancelled"] and results["phoneDirect"]
     assert results["savedAddress"] == "127.0.0.1"
     assert not results["phoneOnHome"] and not results["phoneInSettings"]
@@ -332,6 +334,7 @@ def test_interface_with_real_python(
     assert 30 * 86400 - 10 <= results["accessSeconds"] <= 30 * 86400
     assert saved.general.live_access.effective == "ask" and not saved.general.live_access.expires_at
     assert results["screenDefaults"] and not saved.llm.auto_screen and saved.general.confirm_powershell
+    assert results["autoView"] and saved.llm.live_view == "tree"
     assert saved.general.phone_address == ""
     assert results["pinnedSave"]
     assert (saved.tts.engine, saved.tts.openai_voice, saved.tts.openai_style) == (

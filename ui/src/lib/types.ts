@@ -318,6 +318,7 @@ export interface TtsKey {
   from_system: boolean // задан переменной Windows, а не сохранён в .env
 }
 
+export type LiveView = 'auto' | 'tree' | 'image'
 export type LiveAccessMode = 'ask' | 'month' | 'full'
 
 export interface Settings {
@@ -359,7 +360,7 @@ export interface Settings {
     volume: number
   }
   tts_keys: Record<KeyedEngine, TtsKey>
-  llm: { enabled: boolean; auto_screen: boolean; profile: string; profiles: LlmProfileInfo[] }
+  llm: { enabled: boolean; auto_screen: boolean; live_view: LiveView; profile: string; profiles: LlmProfileInfo[] }
   ui: UiSettings
   choices: {
     microphones: Choice[]
@@ -380,7 +381,7 @@ export type SettingsPatch = {
   [K in keyof Omit<Settings, 'general' | 'choices' | 'llm' | 'tts_keys'>]?: Partial<Settings[K]>
 } & {
   general?: Partial<Omit<Settings['general'], 'live_access_until'>>
-  llm?: { enabled?: boolean; auto_screen?: boolean }
+  llm?: { enabled?: boolean; auto_screen?: boolean; live_view?: LiveView }
 }
 
 export interface SaveResult {

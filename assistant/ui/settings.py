@@ -79,7 +79,7 @@ UI_FIELDS: dict[str, frozenset[str]] = {
         }
     ),
     "ui": frozenset({"theme", "accent", "overlay", "overlay_style", "overlay_keep", "quick_chat_key"}),
-    "llm": frozenset({"enabled", "auto_screen"}),
+    "llm": frozenset({"enabled", "auto_screen", "live_view"}),
 }
 # Что применяется сразу; остальное — после перезапуска (голос, распознавание, голос озвучки, имя).
 LIVE_FIELDS = frozenset(
@@ -90,6 +90,7 @@ LIVE_FIELDS = frozenset(
         ("general", "check_updates"),
         ("llm", "enabled"),
         ("llm", "auto_screen"),
+        ("llm", "live_view"),
         ("voice", "live_timeout"),
         ("tts", "volume"),
         *(("ui", key) for key in UI_FIELDS["ui"]),
@@ -541,6 +542,7 @@ def settings_view(config: AppConfig, store: SettingsStore, choices: Choices) -> 
         "llm": {
             "enabled": config.llm.enabled,
             "auto_screen": config.llm.auto_screen,
+            "live_view": config.llm.live_view,
             "profile": config.llm.profile,
             "profiles": llm_profiles_view(config, store),
         },

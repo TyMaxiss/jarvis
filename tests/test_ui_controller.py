@@ -109,6 +109,20 @@ def world(
     )  # fmt: skip
 
 
+def test_live_screen_settings_apply_to_running_agent_without_restart(world: SimpleNamespace) -> None:
+    controller = world.controller
+    assert controller.save_settings({"llm": {"enabled": True}})["ok"]
+    agent = world.pipeline.agent
+    assert agent and controller.settings()["llm"]["live_view"] == "auto"
+    for mode in ("tree", "image", "auto"):
+        result = controller.save_settings({"llm": {"live_view": mode}})
+        assert result["ok"] and not result["restart"] and world.pipeline.agent is agent
+        assert world.settings.load().llm.live_view == mode == agent.settings.live_view
+        assert agent.settings.auto_screen
+    assert not controller.save_settings({"llm": {"live_view": "wrong"}})["ok"]
+    assert agent.settings.live_view == "auto"
+
+
 def test_screen_and_powershell_apply_and_persist_independently(world: SimpleNamespace) -> None:
     controller = world.controller
 

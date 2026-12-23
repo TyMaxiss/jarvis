@@ -97,6 +97,7 @@ class World:
         vision: bool = False,
         automatic: bool = True,
         mode: str = "act",
+        live_view: str = "image",  # Сценарии с координатами требуют снимок при каждом запросе.
     ) -> None:
         self.desktop = Desktop()
         service = Screen(self.desktop)
@@ -124,6 +125,7 @@ class World:
             {
                 "profile": "ollama",
                 "auto_screen": automatic,
+                "live_view": live_view,
                 "profiles": {"ollama": {"vision": vision}},
             }
         )
@@ -192,7 +194,8 @@ def test_replan_refreshes_once_and_hides_stale_data_from_next_turn() -> None:
 
 
 @pytest.mark.parametrize("level", [None, "high"])
-def test_terra_effort_applies_to_every_live_plan(level: str | None) -> None:
+@pytest.mark.parametrize("view", ["auto", "image"])
+def test_terra_effort_applies_to_every_live_plan(level: str | None, view: str) -> None:
     def respond(number: int, task: dict[str, Any]) -> list[dict[str, Any]]:
         return [
             completed(
@@ -209,7 +212,9 @@ def test_terra_effort_applies_to_every_live_plan(level: str | None) -> None:
 
     w = World()
     model = "gpt-6.1-terra"
-    settings = chatgpt(model, effort_by_model={model: level} if level else {})
+    settings = chatgpt(model, effort_by_model={model: level} if level else {}).model_copy(
+        update={"live_view": view}
+    )
     server = Server(
         respond(1, plan(step(1, "Сетка", "Сетка вкл"))),
         respond(2, plan(step(2, "Применить", "Готово"), done=True)),
@@ -225,13 +230,16 @@ def test_terra_effort_applies_to_every_live_plan(level: str | None) -> None:
     assert len(server.requests) == 2
     for request in server.requests:
         assert request["model"] == model and request["reasoning"] == {"effort": level or "low"}
-        assert str(request["input"]).count("data:image/") == 1
+        assert str(request["input"]).count("data:image/") == int(view == "image")
     updated = server.requests[1]["input"]
     assert "«Сетка» выкл" not in str(updated)
     last = updated[-1]
     assert last["type"] == "function_call_output" and last["call_id"] == "call_1"
-    assert "«Сетка» вкл" in last["output"][0]["text"]
-    assert last["output"][-1]["type"] == "input_image"
+    if view == "image":
+        assert "«Сетка» вкл" in last["output"][0]["text"]
+        assert last["output"][-1]["type"] == "input_image"
+    else:
+        assert "«Сетка» вкл" in last["output"] and not w.desktop.frames
 
 
 @pytest.mark.parametrize("phrase,automatic", [("без экрана", True), ("Привет", False)])

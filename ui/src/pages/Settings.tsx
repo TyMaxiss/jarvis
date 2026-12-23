@@ -24,6 +24,7 @@ import { call } from '../lib/bridge'
 import type {
   KeyedEngine,
   LiveAccessMode,
+  LiveView,
   OverlayStyle,
   SaveResult,
   Settings,
@@ -556,10 +557,33 @@ export function SettingsPage({ updates }: { updates: UpdateState }) {
         />
         <Field
           label="Автоматически показывать экран"
-          hint="Для запросов с ПК и телефона модель получает описание окна и, если поддерживает изображения, снимок активного монитора. В Live Джарвис обновляет экран после действий, при смене окна и по запросу модели. Шаги одного плана проверяет на ПК. Облачный сервис может увидеть личные данные и взять плату за снимки. Если выключить, экран доступен только по вашей просьбе."
+          hint="Для запросов с ПК и телефона модель получает элементы активного окна и может получить снимок монитора. Облачный сервис может увидеть личные данные и взять плату за снимки. Если выключить, экран доступен только по вашей просьбе."
         >
           <Toggle label="Автоматически показывать экран" checked={settings.llm.auto_screen}
             onChange={(auto_screen) => update('llm', { auto_screen })} />
+        </Field>
+        <Field
+          label="Экран в Live"
+          hint="Для ПК и телефона. Снимки доступны только моделям с поддержкой изображений."
+          stacked
+        >
+          <div className="flex min-w-0 flex-col items-start gap-2.5">
+            <Segmented<LiveView>
+              label="Экран в Live"
+              value={settings.llm.live_view}
+              options={[
+                { value: 'auto', title: 'Авто' },
+                { value: 'tree', title: 'Только элементы' },
+                { value: 'image', title: 'Со снимком' },
+              ]}
+              onChange={(live_view) => update('llm', { live_view })}
+            />
+            <p aria-live="polite" className="text-[12.5px] leading-relaxed text-muted">
+              {settings.llm.live_view === 'auto' && 'Сначала Джарвис читает кнопки, поля и текст. Снимок нужен для визуальных задач или когда элементов окна недостаточно.'}
+              {settings.llm.live_view === 'tree' && 'Джарвис не делает снимков в Live. Значки без подписей и содержимое некоторых окон могут быть недоступны.'}
+              {settings.llm.live_view === 'image' && 'Модель получает свежий снимок при каждом обращении к ней с доступом к экрану. Проверки между шагами выполняются на ПК.'}
+            </p>
+          </div>
         </Field>
         <Field
           label="Подтверждать команды PowerShell"

@@ -314,6 +314,7 @@ class UiController:
     def _llm_summary(self) -> dict[str, Any]:
         llm = self.config.llm
         profile = llm.active
+        mode = llm.live_screen_mode if self.voice and self.voice.loop.live else llm.screen_mode
         problem = ""
         try:
             resolve_api_key(llm.profile, profile)
@@ -323,7 +324,7 @@ class UiController:
             problem = "Старая модель недоступна. Для подписки выберите OpenCode Go"
         return {
             "enabled": llm.enabled and self.pipeline.agent is not None,
-            "screen_mode": "off" if self.executor.dry_run else llm.screen_mode,
+            "screen_mode": "off" if self.executor.dry_run else mode,
             "profile": llm.profile,
             "title": profile.title or llm.profile,
             "model": profile.model,
@@ -963,7 +964,10 @@ class UiController:
             self.speech.volume = config.tts.volume
         if self.voice is not None and config.voice.live_timeout != previous.voice.live_timeout:
             self.voice.loop.set_live_timeout(config.voice.live_timeout)
-        if previous.llm.auto_screen and not config.llm.auto_screen and self.pipeline.busy:
+        if self.pipeline.busy and (
+            (previous.llm.auto_screen and not config.llm.auto_screen)
+            or config.llm.live_view != previous.llm.live_view
+        ):
             # Прекратить и следующие шаги агента с уже приложенным снимком.
             self.pipeline.cancel()
         if self.phone is not None and config.llm != previous.llm:

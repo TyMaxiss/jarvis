@@ -437,6 +437,7 @@ class Pipeline:
                     live=live,
                     request=request,
                     **({"task": task} if task is not None else {}),
+                    **({"missing_target": True} if route == "try_click" else {}),
                 )
                 reply = agent.text
                 if agent.status is AgentStatus.CANCELLED and not reply:
@@ -477,7 +478,9 @@ class Pipeline:
             if task and self._screen and not self._executor.dry_run and task.mode == Mode.ACT:
                 for i, item in enumerate(planned):
                     if item.action.name == "click_ui_element":
-                        planned[i], ask, prompt = bind_click(self._screen, task, item)
+                        planned[i], ask, prompt = bind_click(
+                            self._screen, task, item, policy=self._executor.policy,
+                        )
                         if ask:
                             mandatory = True
                             question += " " + prompt

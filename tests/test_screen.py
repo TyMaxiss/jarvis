@@ -81,7 +81,7 @@ class FakeDesktop:
         return *self.screenshot(hwnd), self.visible_elements(hwnd)
 
     def press(self, hwnd: int, choose: Callable[[list[Element]], Element]) -> tuple[Element, str]:
-        chosen = choose(list(self.elements))
+        chosen = choose(self.visible_elements(hwnd))
         self.pressed.append(chosen)
         return chosen, {"CheckBox": "toggle", "TabItem": "select"}.get(chosen.kind, "invoke")
 

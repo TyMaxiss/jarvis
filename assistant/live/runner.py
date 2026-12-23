@@ -15,13 +15,13 @@ from assistant.actions.executor import ActionExecutor, PlannedStep, StepStatus
 from assistant.actions.input import parse_hotkey, press_hotkey, type_unicode
 from assistant.actions.registry import ActionError, ArgsError, UnknownActionError
 from assistant.actions.screen import INTERACTIVE, Element, Rect, Screen, WindowsDesktop, choose_element
-from assistant.live.desktop import Frame, Tree, changed_region, locate
+from assistant.live.desktop import CheckedTree, Frame, Tree, changed_region, locate
 from assistant.live.highlight import highlight
 from assistant.live.plan import Expect, Plan, Step
 from assistant.live.risk import power_question, risky_click_title, risky_target
 from assistant.live.task import LiveTask, Mode, RetryKey
 from assistant.safety.confirm import Confirmer
-from assistant.safety.policy import Decision, Verdict, shell_rule
+from assistant.safety.policy import Decision, SafetyPolicy, Verdict, shell_rule
 
 _CHECK_SECONDS = 1.5
 _TEXT_FIELDS = {"Edit", "ComboBox", "Document"}
@@ -40,6 +40,7 @@ class Outcome:
     status: StepStatus
     text: str
     finished: bool = False
+    checked: CheckedTree | None = None
 
 
 def _action(step: Step) -> tuple[str, dict[str, Any]]:
@@ -86,7 +87,11 @@ class _Bound:
     task: LiveTask
     time_left: Callable[[], float]
     first: bool
+    policy: SafetyPolicy | None = None
     before: Tree | None = None
+    after: CheckedTree | None = None
+    expected_title: str | None = None
+    granted: bool = False
     revision: int = 0
 
     @cached_property
@@ -201,6 +206,8 @@ class _Bound:
     def guard(self) -> None:
         if not self.task.permits_input(self.revision) or self.time_left() <= 0:
             raise ActionError("Ввод прерван")
+        if self.granted and self.policy and self.policy.live_access.effective == "ask":
+            raise ActionError("Доступ к ПК изменился во время проверки окна")
         self.frame.guard()
 
     def prepare(self) -> None:
@@ -208,8 +215,14 @@ class _Bound:
         if not self.task.checkpoint(hands_off=True) or self.time_left() <= 0:
             raise ActionError("Ввод отменён")
         self.revision = self.task.revision
+        self.granted = bool(self.policy and self.policy.live_access.effective != "ask")
         if self.step.kind != "wait":
             self.frame.focus()
+        if self.step.kind == "click" and self.target:
+            # press всё равно получает свежие элементы вместе с их объектами COM.
+            # Проверим цель и запомним состояние до клика в этом же обходе.
+            self.guard()
+            return
         self.before = self.frame.current()
         if (self.first or self.step.at) and self.before.window.title != self.frame.window.title:
             raise ActionError("Заголовок активного окна изменился")
@@ -227,7 +240,28 @@ class _Bound:
             self.task.detect_intervention()
             self.guard()
 
+    def _press(self, target: Element) -> None:
+        def choose(elements: list[Element]) -> Element:
+            self.task.detect_intervention()
+            self.guard()
+            self.before = self.frame.current(elements)
+            title = self.frame.window.title if self.first else self.expected_title
+            if title is not None and self.before.window.title != title:
+                raise ActionError("Заголовок активного окна изменился")
+            if self.step.follows_text:
+                self.before.unique_control(self.step.label)
+            return locate(elements, target)
+
+        desktop = self.frame.desktop
+        if isinstance(desktop, WindowsDesktop):
+            desktop.press(self.frame.window.hwnd, choose, guard=self.guard)
+        else:
+            desktop.press(self.frame.window.hwnd, choose)
+
     def perform(self, **args: Any) -> str:
+        if self.step.kind == "click" and self.target:
+            self._press(self.target)
+            return self.step.title
         assert self.before is not None
         step, frame = self.step, self.frame
         if step.kind == "wait":
@@ -256,17 +290,6 @@ class _Bound:
                 type_unicode(step.text, guard=self.guard)
             else:
                 press_hotkey(step.text, guard=self.guard)
-        elif step.kind == "click" and target:
-
-            def choose(elements: list[Element]) -> Element:
-                self.task.detect_intervention()
-                self.guard()
-                return locate(elements, target)
-
-            if isinstance(desktop, WindowsDesktop):
-                desktop.press(frame.window.hwnd, choose, guard=self.guard)
-            else:
-                desktop.press(frame.window.hwnd, choose)
         else:
             point = frame.point(step, target)
             if isinstance(desktop, WindowsDesktop):
@@ -285,29 +308,43 @@ class _Bound:
                 desktop.click(*point, "left", step.kind == "double_click")
         return step.title
 
-    def verify(self) -> bool:
+    def verify(self, *, new_control: bool = False) -> bool:
         """Проверяем именно переход. Уже видимое до клика слово не доказывает результат."""
         assert self.before is not None
         expect = self.step.expect
         if expect.kind == "none":
             return True
+        count = self.before.count(expect.text) if expect.kind == "tree_text" else 0
         deadline = time.monotonic() + _CHECK_SECONDS
+        # Для быстрой перерисовки начинаем с короткой проверки. Медленные окна
+        # опрашиваем реже, оставляя тот же общий лимит и возможность остановки.
+        interval = 0.025
         while self.task.checkpoint() and self.time_left() > 0:
+            revision = self.task.revision
             after = self.frame.current()
+            self.after = CheckedTree(after, revision)
             if expect.kind == "tree_text":
-                if after.count(expect.text) > self.before.count(expect.text):
+                # Введённое слово может появиться раньше кнопки с результатом поиска.
+                if (
+                    after.count(expect.text) > count
+                    and (not new_control or after.controls_named(expect.text))
+                ):
                     return True
             elif expect.kind == "screen_change":
                 if after.changes(self.before):
                     return True
             elif changed_region(self.frame.region(self.step, original=True), self.frame.region(self.step)):
                 return True
-            if time.monotonic() >= deadline or self.task.cancel.wait(0.09):
+            remaining = min(deadline - time.monotonic(), self.time_left())
+            if remaining <= 0 or self.task.cancel.wait(min(interval, remaining)):
                 break
+            interval = min(0.12, interval * 2)
         return False
 
 
-def bind_click(screen: Screen, task: LiveTask, item: PlannedStep) -> tuple[PlannedStep, bool, str]:
+def bind_click(
+    screen: Screen, task: LiveTask, item: PlannedStep, *, policy: SafetyPolicy | None = None
+) -> tuple[PlannedStep, bool, str]:
     """Локальное «нажми на …» учитывает реальную подпись даже при неточном произношении."""
     frame = Frame.read(screen, vision=False)
     if not frame.available:
@@ -323,7 +360,7 @@ def bind_click(screen: Screen, task: LiveTask, item: PlannedStep) -> tuple[Plann
         label=label,
         expect=Expect(kind="none"),
     )
-    binding = _Bound(frame, step, target, task, lambda: float("inf"), True)
+    binding = _Bound(frame, step, target, task, lambda: float("inf"), True, policy)
 
     def perform(**args: Any) -> str:
         binding.prepare()
@@ -354,7 +391,7 @@ def run_plan(
             raise ActionError("План относится к другой программе")
         prepared = executor.plan(_action(step) for step in plan.steps)
         bindings = [
-            _Bound(frame, step, frame.target(step), task, time_left, i == 0)
+            _Bound(frame, step, frame.target(step), task, time_left, i == 0, executor.policy)
             for i, step in enumerate(plan.steps)
         ]
     except ValidationError as exc:
@@ -376,6 +413,19 @@ def run_plan(
             return Outcome(StepStatus.CANCELLED, "Задача остановлена")
         if time_left() <= 0:
             return Outcome(StepStatus.FAILED, "Время задачи истекло")
+        if binding.step.follows_text and task.mode != Mode.PLAN and not executor.dry_run:
+            # Цель можно связать только теперь, до вычисления риска и вопроса о разрешении.
+            previous = bindings[i - 2]
+            try:
+                if previous.after is None or previous.before is None:
+                    raise ActionError("Нет проверенного результата предыдущего шага")
+                if previous.before.controls_named(binding.step.label):
+                    raise ActionError("Эта кнопка была видна ещё до предыдущего шага")
+                binding.expected_title = previous.after.tree.window.title
+                binding.target = previous.after.tree.unique_control(binding.step.label)
+            except ActionError as exc:
+                task.issue("Уточняю цель на экране…", attempted=False)
+                return Outcome(StepStatus.FAILED, f"Шаг {i} ещё не начат. {exc}")
         if task.mode == Mode.GUIDE:
             try:
                 binding.before = frame.current()
@@ -414,7 +464,8 @@ def run_plan(
         if task.mode == Mode.PLAN or executor.dry_run:
             continue
         try:
-            if not binding.verify():
+            new_control = i < len(bindings) and bindings[i].step.follows_text
+            if not binding.verify(new_control=new_control):
                 raise ActionError("Нет ожидаемого изменения")
         except ActionError as exc:
             task.issue("Результат не подтверждён. Проверяю экран…", uncertain=binding.retry_keys)
@@ -426,4 +477,6 @@ def run_plan(
         return Outcome(StepStatus.DRY_RUN, task.summary(), True)
     if plan.done:
         return Outcome(StepStatus.DONE, plan.summary if task.mode == Mode.ACT else task.summary(), True)
-    return Outcome(StepStatus.DONE, f"Пройдено шагов: {len(prepared)}. Проверь новый экран.")
+    return Outcome(
+        StepStatus.DONE, f"Пройдено шагов: {len(prepared)}. Проверь новый экран.", checked=bindings[-1].after,
+    )

@@ -386,7 +386,7 @@ function makeSettings(state: AppState): Settings {
       openai: { set: false, hint: '', from_system: false },
       yandex: { set: false, hint: '', from_system: false },
     },
-    llm: { enabled: true, auto_screen: true, profile: state.llm.profile, profiles: structuredClone(profileDefaults) },
+    llm: { enabled: true, auto_screen: true, live_view: 'auto', profile: state.llm.profile, profiles: structuredClone(profileDefaults) },
     ui: state.ui,
     choices: {
       microphones: [

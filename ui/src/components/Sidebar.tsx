@@ -42,10 +42,15 @@ export function Sidebar({ page, onPage, state }: { page: Page; onPage: (page: Pa
         ))}
       </ul>
       <div className="flex-1" />
-      {voice && (
+      {state && (
         <div className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-[12.5px] text-muted">
-          <span className={cx('h-2 w-2 rounded-full', live ? 'bg-ok' : 'bg-faint')} />
-          <span className="truncate">{voiceLabel(state)}</span>
+          <span
+            className={cx('h-2 w-2 rounded-full', live ? 'bg-ok' : 'bg-faint')}
+            role="img"
+            aria-label={voiceLabel(state)}
+            title={voiceLabel(state)}
+          />
+          <span className="truncate tabular-nums" title="Установленная версия Джарвиса">v{state.version}</span>
         </div>
       )}
     </nav>

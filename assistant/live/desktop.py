@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from assistant.actions import winapi
@@ -33,8 +34,35 @@ def _label(element: Element) -> str:
     return "Поле пароля" if element.password else clean_name(element.name) or f"Без имени ({element.kind})"
 
 
+_WINDOW_BUTTONS = {
+    "закрыть", "свернуть", "развернуть", "восстановить", "close", "minimize", "maximize", "restore",
+}
+
+
+def _informative(element: Element) -> bool:
+    """Рамка окна и подпись холста не описывают то, что нарисовано внутри."""
+    if element.password:
+        return False
+    if element.kind == "Button" and element.name.casefold() in _WINDOW_BUTTONS:
+        return False
+    if element.kind in INTERACTIVE:
+        return bool(element.name.strip()) or element.kind == "Edit" or element.focused
+    return element.kind == "Text" and bool(element.name.strip())
+
+
 def _identity(window: winapi.WindowInfo) -> tuple[int, int, str]:
     return window.hwnd, window.pid, window.class_name
+
+
+def _recheck_window(desktop: Desktop, expected: winapi.WindowInfo) -> winapi.WindowInfo:
+    # Окно уже выбрано. Для того же HWND достаточно свежих сведений Win32, без
+    # повторного обхода процессов Джарвиса и его родителей на каждом шаге.
+    if (
+        isinstance(desktop, WindowsDesktop) and expected.hwnd
+        and winapi.api().GetForegroundWindow() == expected.hwnd
+    ):
+        return winapi.window_info(expected.hwnd)
+    return desktop.target_window()
 
 
 def _read(desktop: Desktop, hwnd: int) -> list[Element]:
@@ -88,6 +116,37 @@ class Tree:
     def changes(self, before: Tree) -> bool:
         return self.window != before.window or self.elements != before.elements
 
+    def controls_named(self, label: str) -> list[Element]:
+        return [
+            e for e in self.elements
+            if e.kind in INTERACTIVE and not e.rect.empty and e.name.strip() == label.strip()
+        ]
+
+    def unique_control(self, label: str) -> Element:
+        """Новая цель по проверенной подписи, без похожих слов и догадок о доступности."""
+        name = label.strip()
+        controls = self.controls_named(name)
+        if (
+            len(controls) != 1 or not controls[0].enabled or controls[0].password
+            or name.endswith(("…", "..."))
+        ):
+            raise ActionError(_MISSING)
+        return controls[0]
+
+
+@dataclass(frozen=True)
+class CheckedTree:
+    """Результат последней локальной проверки для немедленного ответа модели, не для ввода."""
+
+    tree: Tree
+    revision: int
+    at: float = field(default_factory=time.monotonic)
+
+    def fresh(self, revision: int) -> Tree | None:
+        if self.revision == revision and time.monotonic() - self.at < 0.1:
+            return self.tree
+        return None
+
 
 @dataclass(frozen=True)
 class Frame:
@@ -97,15 +156,39 @@ class Frame:
     shot: Shot | None
     image: Image.Image | None
     jpeg: bytes | None
+    omitted: int = 0
+    controls_ok: bool = True
 
     @classmethod
-    def read(cls, screen: Screen, vision: bool, *, text_fallback: bool = False) -> Frame:
+    def read(
+        cls, screen: Screen, vision: bool, *, prefer_tree: bool = False, query: str = "",
+        image_requested: bool = False, text_fallback: bool = False, checked: Tree | None = None,
+    ) -> Frame:
         desktop = screen.desktop
         window = desktop.target_window()
-        elements = _read(desktop, window.hwnd)
-        visible = [e for e in elements if worth_listing(e) or e.focused][:MAX_ELEMENTS]
+        controls_ok = True
+        try:
+            elements = (
+                checked.elements if checked and checked.window == window else _read(desktop, window.hwnd)
+            )
+        except (ActionError, OSError):
+            if not (vision and text_fallback and prefer_tree):
+                raise
+            # Можно объяснить картинку. До успешного чтения UIA ввод запрещён.
+            elements = []
+            controls_ok = False
+        visible = [e for e in elements if worth_listing(e) or e.focused]
+        need_image = vision and (image_requested or not prefer_tree or not any(map(_informative, visible)))
+        if query:
+            needle = query.casefold()
+            visible = [e for e in visible if not e.password and needle in _label(e).casefold()]
+        omitted = max(0, len(visible) - MAX_ELEMENTS)
+        if omitted:
+            # Сохраняем фокус и кнопки в длинных окнах. Номера принадлежат именно этому списку.
+            visible.sort(key=lambda e: (not e.focused, e.kind not in INTERACTIVE))
+            visible = visible[:MAX_ELEMENTS]
         shot = image = jpeg = None
-        if vision:
+        if need_image:
             try:
                 monitor, image = desktop.screenshot(window.hwnd)
                 shot, jpeg = _jpeg(monitor, image)
@@ -115,10 +198,10 @@ class Frame:
                 if not text_fallback or not elements:
                     raise
                 image = None
-        current = desktop.target_window()
+        current = _recheck_window(desktop, window)
         if _identity(current) != _identity(window) or current.title != window.title:
             raise ActionError(_CHANGED)
-        return cls(desktop, Tree(window, elements), visible, shot, image, jpeg)
+        return cls(desktop, Tree(window, elements), visible, shot, image, jpeg, omitted, controls_ok)
 
     @property
     def window(self) -> winapi.WindowInfo:
@@ -136,6 +219,12 @@ class Frame:
         )
         if self.shot:
             caption += f". Снимок монитора {self.shot.width}×{self.shot.height}."
+        if not self.controls_ok:
+            caption += " Не удалось проверить элементы. Для управления повтори refresh_screen."
+        elif self.omitted:
+            caption += f" Ещё {self.omitted} элементов. Ищи по подписи через refresh_screen(query=...)."
+        elif not self.visible:
+            caption += " Подходящих элементов нет."
         lines = [caption]
         for i, element in enumerate(self.visible, 1):
             line = f"{i}. {_line(element)}"
@@ -150,18 +239,19 @@ class Frame:
     def window_changed(self) -> bool:
         """Быстрая сверка после ожидания модели, без чтения элементов и снимка."""
         try:
-            return _identity(self.desktop.target_window()) != _identity(self.window)
+            return _identity(_recheck_window(self.desktop, self.window)) != _identity(self.window)
         except (ActionError, OSError):
             return True
 
-    def current(self) -> Tree:
+    def current(self, elements: list[Element] | None = None) -> Tree:
         """Только локальный обход. Смена окна запрещает продолжать старый план."""
-        current = self.desktop.target_window()
+        current = _recheck_window(self.desktop, self.window)
         if not self.available or _identity(current) != _identity(self.window):
             raise ActionError(_CHANGED)
-        elements = _read(self.desktop, current.hwnd)
-        if _identity(self.desktop.target_window()) != _identity(current):
-            raise ActionError(_CHANGED)
+        if elements is None:
+            elements = _read(self.desktop, current.hwnd)
+            if _identity(_recheck_window(self.desktop, current)) != _identity(current):
+                raise ActionError(_CHANGED)
         return Tree(current, elements)
 
     def focus(self) -> None:

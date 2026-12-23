@@ -353,6 +353,9 @@ class LlmConfig(_Section):
 
     enabled: bool = Field(True, description="false — фразы, которых нет в командах, не обрабатываются")
     auto_screen: bool = Field(True, description="Прикладывать текущий экран к каждой реплике для модели")
+    live_view: Literal["auto", "tree", "image"] = Field(
+        "auto", description="Экран в Live — снимки по необходимости, только элементы или всегда со снимком"
+    )
     profile: str = Field("deepseek", description="Какой профиль из profiles использовать")
     profiles: dict[str, LlmProfile] = Field(
         default_factory=lambda: {name: LlmProfile(**data) for name, data in DEFAULT_LLM_PROFILES.items()}
@@ -407,8 +410,8 @@ class LlmConfig(_Section):
 
     def only_screen_changed(self, previous: LlmConfig) -> bool:
         """Можно продолжить Live с тем же провайдером и историей разговора."""
-        return self.auto_screen != previous.auto_screen and self == previous.model_copy(
-            update={"auto_screen": self.auto_screen}
+        return self != previous and self == previous.model_copy(
+            update={"auto_screen": self.auto_screen, "live_view": self.live_view}
         )
 
     @property
@@ -419,6 +422,11 @@ class LlmConfig(_Section):
         if not self.auto_screen:
             return "request"
         return "image" if self.active.vision else "text"
+
+    @property
+    def live_screen_mode(self) -> str:
+        mode = self.screen_mode
+        return "text" if mode == "image" and self.live_view == "tree" else mode
 
 
 class UiConfig(_Section):

@@ -442,6 +442,7 @@ class Form:
 
     def __init__(self, owner: int | None = None) -> None:
         self.clicked: list[int] = []
+        self.on_click: Callable[[int], None] | None = None
         # Ссылка на процедуру окна держится, пока окно живо: иначе её соберёт сборщик мусора.
         self._proc = WNDPROC(self._window_proc)
         self.instance = kernel32.GetModuleHandleW(None)
@@ -477,6 +478,8 @@ class Form:
     def _window_proc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
         if message == WM_COMMAND and lparam:
             self.clicked.append(wparam & 0xFFFF)
+            if self.on_click:
+                self.on_click(wparam & 0xFFFF)
         return user32.DefWindowProcW(hwnd, message, wparam, lparam)
 
     def checked(self) -> bool:
@@ -749,7 +752,9 @@ class TestScreen:
             tool_reply(("run_plan", {"app": frame.window.process, "steps": [save]})),
             text_reply("Готово."),
         ])
-        settings = LlmConfig.model_validate({"profile": "ollama", "profiles": {"ollama": {"vision": True}}})
+        settings = LlmConfig.model_validate(
+            {"profile": "ollama", "live_view": "image", "profiles": {"ollama": {"vision": True}}}
+        )
         ask = StaticConfirmer(False)
         speaker = RecordingSpeaker()
         agent = Agent(
@@ -773,6 +778,76 @@ class TestScreen:
                 print(
                     "\n::notice title=Live / Свежий экран::На форме Win32 одна фраза, два нажатия. "
                     "Между ними экран обновился после действия и по запросу модели.",
+                    flush=True,
+                )
+
+    def test_live_new_control_in_one_plan_on_windows(
+        self, form: Form, registry: ActionRegistry, capfd: pytest.CaptureFixture[str]
+    ) -> None:
+        """Второй элемент невидим во время планирования. Обе команды выполняет UI Automation."""
+        from unittest.mock import Mock, patch
+
+        from assistant.actions.executor import ActionExecutor
+        from assistant.config import LlmConfig
+        from assistant.live.desktop import Frame
+        from assistant.live.task import LiveTask, Mode
+        from assistant.llm.agent import Agent
+        from assistant.llm.client import LlmClient
+        from assistant.safety.confirm import StaticConfirmer
+        from assistant.safety.policy import SafetyPolicy
+        from tests.conftest import RecordingSpeaker
+        from tests.llm_fakes import FakeOpenAI, factory_for, tool_reply
+        from tests.test_live_plan import step
+
+        times: list[float] = []
+
+        def reveal(control: int) -> None:
+            times.append(time.monotonic())
+            if control == Form.SAVE:
+                winapi.api().ShowWindow(form.remember, 5)
+
+        winapi.api().ShowWindow(form.remember, 0)
+        form.on_click = reveal
+        desktop = WindowsDesktop(skip_own=False)
+        screen = Screen(desktop)
+        frame = while_pumping(lambda: Frame.read(screen, vision=False))
+        index = {e.name: i for i, e in enumerate(frame.visible, 1)}
+        assert frame.window.hwnd == form.hwnd and "Запомнить меня" not in index
+        save = step(index["Сохранить"], "Сохранить", "Запомнить меня")
+        check = step(1, "Запомнить меня", "Запомнить меня вкл")
+        del check["element"]
+        plan = {
+            "app": frame.window.process, "steps": [save, check],
+            "done": True, "summary": "Флажок установлен.",
+        }
+        fake = FakeOpenAI([tool_reply(("run_plan", plan))])
+        cfg = LlmConfig.model_validate({"profile": "ollama", "profiles": {"ollama": {"vision": True}}})
+        ask = StaticConfirmer(False)
+        speaker = RecordingSpeaker()
+        agent = Agent(
+            cfg, ActionExecutor(registry, SafetyPolicy(), ask, Mock()), speaker, screen=screen,
+            client_factory=lambda: LlmClient(cfg, factory=factory_for(fake)),
+        )
+        task = LiveTask(
+            Mode.ACT, "window", threading.Event(), speaker.say, lambda: None, input_tick=lambda: None
+        )
+        with (
+            patch.object(desktop, "screenshot", wraps=desktop.screenshot) as shot,
+            patch.object(desktop, "live_elements", wraps=desktop.live_elements) as reads,
+            patch.object(desktop, "press", wraps=desktop.press) as presses,
+        ):
+            result = while_pumping(lambda: agent.run("Сохрани и запомни меня", task=task, live=True))
+        assert result.ok and result.requests == len(fake.requests) == 1
+        assert speaker.said == ["Флажок установлен."] and not ask.questions
+        assert form.clicked == [Form.SAVE, Form.REMEMBER] and form.checked()
+        assert "data:image/" not in str(fake.requests) and "«Запомнить меня»" not in str(fake.requests)
+        assert not shot.called and presses.call_count == 2 and reads.call_count >= 3
+        if os.environ.get("GITHUB_ACTIONS"):
+            with capfd.disabled():
+                print(
+                    "\n::notice title=Live / UI Automation::Win32. Первый клик открыл вторую цель. "
+                    f"Один запрос (имитация), 0 снимков, {reads.call_count + presses.call_count} обходов. "
+                    f"Между WM_COMMAND на раннере {(times[1] - times[0]) * 1000:.0f} мс.",
                     flush=True,
                 )
 

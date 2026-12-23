@@ -79,6 +79,21 @@ describe('Доступ к ПК в Live', () => {
 })
 
 describe('SettingsPage', () => {
+  it('меняет обработку экрана в Live отдельно от разрешения на показ', async () => {
+    await renderPage()
+    expect(screen.getByText(/Сначала Джарвис читает кнопки/)).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Только элементы' })) })
+    expect(call).toHaveBeenCalledWith('save_settings', { llm: { live_view: 'tree' } })
+    expect((await api.get_settings()).llm.auto_screen).toBe(true)
+    cleanup()
+    await renderPage()
+    expect(screen.getByRole('radio', { name: 'Только элементы', checked: true })).toBeTruthy()
+    expect(screen.getByText(/не делает снимков в Live/)).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Со снимком' })) })
+    expect((await api.get_settings()).llm.live_view).toBe('image')
+    expect(screen.getByText(/Проверки между шагами/)).toBeTruthy()
+  })
+
   it('сразу сохраняет автоматический показ экрана и подтверждения PowerShell по отдельности', async () => {
     await renderPage()
     const auto = screen.getByRole('switch', { name: 'Автоматически показывать экран', checked: true })

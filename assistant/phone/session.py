@@ -223,7 +223,9 @@ class PhoneSession:
     def screen_mode(self) -> str:
         # В телефон передаётся только название режима, без содержимого экрана.
         cfg = self._config()
-        return "off" if cfg.general.dry_run else cfg.llm.screen_mode
+        if cfg.general.dry_run:
+            return "off"
+        return cfg.llm.live_screen_mode if self._loop.live else cfg.llm.screen_mode
 
     def refresh_screen(self) -> None:
         """Сразу обновляем предупреждение на телефоне, в том числе между репликами."""
@@ -234,11 +236,16 @@ class PhoneSession:
 
     def _sync_screen(self) -> None:
         agent = self._pipeline.agent
-        automatic = self._config().llm.auto_screen
-        if agent is not None and agent.settings.auto_screen != automatic:
-            if not automatic:
+        if agent is None:
+            return
+        cfg = self._config().llm
+        changed = agent.settings.live_view != cfg.live_view
+        if changed or agent.settings.auto_screen != cfg.auto_screen:
+            if changed or not cfg.auto_screen:
                 self._pipeline.cancel()
-            agent.reconfigure(agent.settings.model_copy(update={"auto_screen": automatic}))
+            agent.reconfigure(agent.settings.model_copy(update={
+                "auto_screen": cfg.auto_screen, "live_view": cfg.live_view,
+            }))
 
     def _emit(self, data: dict[str, Any]) -> None:
         if self._closed:

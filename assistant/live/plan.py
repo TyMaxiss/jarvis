@@ -37,7 +37,7 @@ class Step(_Object):
     title: str = Field(min_length=1, max_length=160, description="Короткая подпись шага для пользователя")
     expect: Expect
     element: int | None = Field(None, ge=1, le=150)
-    label: str = Field("", max_length=200, description="Точное имя элемента из списка окна")
+    label: str = Field("", max_length=200, description="Точное имя из окна или только что проверенный текст")
     at: Point | None = Field(None, description="Пиксели снимка [x, y], если элемента нет в списке")
     text: str = Field("", max_length=200, description="Строка для type или сочетание для key")
     direction: Literal["up", "down", "left", "right"] | None = None
@@ -45,15 +45,22 @@ class Step(_Object):
     seconds: float = Field(0, ge=0, le=10)
     risky: bool = Field(False, description="Отправка, удаление, платёж или другое необратимое действие")
 
+    @property
+    def follows_text(self) -> bool:
+        return self.kind == "click" and not self.at and self.element is None and bool(self.label.strip())
+
     @model_validator(mode="after")
     def check(self) -> Step:
         if not self.title.strip():
             raise ValueError("Назовите действие")
         if self.at is not None and self.element is not None:
             raise ValueError("Выберите либо элемент, либо точку снимка")
-        if (self.element is not None) != bool(self.label.strip()):
+        if not self.follows_text and (self.element is not None) != bool(self.label.strip()):
             raise ValueError("Номер элемента и подпись указываются вместе")
-        if self.kind in ("click", "double_click", "scroll") and self.at is None and self.element is None:
+        if (
+            self.kind in ("click", "double_click", "scroll") and self.at is None
+            and self.element is None and not self.follows_text
+        ):
             raise ValueError("Нужна цель в текущем окне")
         if self.kind in ("type", "key"):
             if not self.text or self.at is not None:
@@ -92,15 +99,24 @@ class Plan(_Object):
 
     @model_validator(mode="after")
     def check(self) -> Plan:
+        for i, step in enumerate(self.steps):
+            if not step.follows_text:
+                continue
+            previous = self.steps[i - 1].expect if i else None
+            if not previous or previous.kind != "tree_text" or previous.text.strip() != step.label.strip():
+                raise ValueError("Клик без номера допустим только сразу после tree_text с той же подписью")
         if self.done and (not self.summary.strip() or self.steps[-1].expect.kind != "tree_text"):
             raise ValueError("Для завершения нужен проверяемый текст последнего шага и короткий итог")
         return self
 
 
-def plan_tool() -> dict[str, Any]:
+def plan_tool(*, points: bool = True) -> dict[str, Any]:
     """Схема без ссылок на вложенные типы для разных OpenAI-совместимых API."""
     schema = Plan.model_json_schema()
     definitions = schema.pop("$defs")
+    if not points:
+        del definitions["Step"]["properties"]["at"]
+        definitions["Expect"]["properties"]["kind"]["enum"].remove("region_change")
 
     def inline(node: Any) -> Any:
         if isinstance(node, list):
@@ -132,9 +148,14 @@ def plan_tool() -> dict[str, Any]:
 PROMPT = """
 В Live для управления интерфейсом вызывай run_plan. Составь за один вызов все предсказуемые шаги
 в одной программе. Бери app, номер element и точную подпись label из свежего списка. Для кнопок
-без подписи используй at=[x,y] в пикселях последнего снимка. Не придумывай номера и координаты.
+без подписи используй at=[x,y] только при наличии снимка в текущем запросе. Не придумывай номера.
+Если после шага в том же окне появится известная кнопка или результат поиска, включи его в тот же план.
+Например, у ввода запроса укажи expect={"kind":"tree_text","text":"Маша"}, затем click с label="Маша"
+без element. Так можно только сразу после совпадающего tree_text. При неоднозначности шаг остановится.
+Для нескольких предсказуемых действий не делай отдельный запрос после каждого. Не запрашивай повторно
+данные, которые уже есть. Если список сокращён, для поиска используй refresh_screen(query="часть имени").
 Для type и key место задаёт element или уже проверенный фокус. Для scroll укажи цель и направление.
-Если открылось другое окно, меню или диалог, изучи новый экран в результате инструмента и продолжай
+Если открылось другое окно или результат непредсказуем, изучи экран в ответе инструмента и продолжай
 исходную задачу до результата. Старые номера и координаты больше не действуют. Для смены приложения
 используй open_app или focus_window отдельно. Не управляй интерфейсом через команды оболочки.
 Не останавливайся на описании окна, когда просят выполнить действие. Сначала проверь, что уже сделано.

@@ -32,6 +32,8 @@ try {
 
   // Сопряжение вынесено в левое меню. При уходе со страницы код становится недействительным.
   const sidebar = main.getByRole('navigation', { name: 'Разделы' })
+  results.sidebarVersion = await sidebar.getByTitle('Установленная версия Джарвиса').textContent()
+  results.duplicateVoiceStatus = await sidebar.getByText(results.heading, { exact: true }).count()
   const phone = sidebar.getByRole('button', { name: 'Телефон', exact: true })
   await phone.click()
   await main.getByRole('heading', { level: 1, name: 'Телефон' }).waitFor()
@@ -132,6 +134,12 @@ try {
   results.screenDefaults = await autoScreen.isChecked() && !(await askShell.isChecked())
   await autoScreen.evaluate(el => el.scrollIntoView({ block: 'center' }))
   await main.screenshot({ path: `${shots}/e2e-security.png` })
+  const liveView = main.getByRole('radiogroup', { name: 'Экран в Live' })
+  results.autoView = await liveView.getByRole('radio', { name: 'Авто' }).isChecked()
+  await liveView.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await main.screenshot({ path: `${shots}/e2e-live-view.png`, animations: 'disabled' })
+  await liveView.getByRole('radio', { name: 'Только элементы' }).click()
+  await main.getByText(/не делает снимков в Live/).waitFor()
   await autoScreen.click()
   await askShell.click()
 

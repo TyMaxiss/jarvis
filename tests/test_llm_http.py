@@ -164,8 +164,9 @@ def test_agent_over_http(
     }
 
 
+@pytest.mark.parametrize("view", ["image", "auto", "tree"])
 def test_live_plan_roundtrip_and_replan_over_http(
-    provider: Provider, monkeypatch: pytest.MonkeyPatch
+    provider: Provider, monkeypatch: pytest.MonkeyPatch, view: str
 ) -> None:
     from assistant.actions.screen import Screen
     from assistant.main import make_agent
@@ -177,6 +178,7 @@ def test_live_plan_roundtrip_and_replan_over_http(
     settings = LlmConfig.model_validate(
         {
             "profile": "local",
+            "live_view": view,
             "profiles": {
                 "local": {
                     "base_url": provider.url,
@@ -190,10 +192,19 @@ def test_live_plan_roundtrip_and_replan_over_http(
     w = World()
     agent = make_agent(settings, w.executor, w.speaker, "джарвис", Screen(w.desktop))
     result = agent.run("Включи сетку", live=True, task=w.task)
-    assert result.ok and w.desktop.pressed == [FIRST, SECOND] and w.desktop.frames == 2
+    assert result.ok and w.desktop.pressed == [FIRST, SECOND]
     first, second = provider.requests
     names = {tool["function"]["name"] for tool in first["tools"]}
     assert "run_plan" in names and not names.intersection({"click_screen", "click_ui_element", "hotkey"})
+    if view != "image":
+        assert not w.desktop.frames and "data:image/" not in str(provider.requests)
+        assert "«Сетка» выкл" in first["messages"][1]["content"]
+        assert "«Сетка» выкл" not in str(second)
+        assert second["messages"][-1]["role"] == "tool"
+        assert "«Сетка» вкл" in second["messages"][-1]["content"]
+        assert ("image" in str(first["tools"])) == (view == "auto")
+        return
+    assert w.desktop.frames == 2
     before, initial = first["messages"][1]["content"]
     # Chat Completions принимает картинку только от user. Она относится к результату
     # инструмента, а в исходной реплике во втором запросе остаётся только сама просьба.

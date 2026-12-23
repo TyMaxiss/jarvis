@@ -13,7 +13,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from assistant.actions.screen import Screen
-from assistant.live.desktop import Frame
+from assistant.live.desktop import CheckedTree, Frame
 from assistant.live.task import LiveTask
 from assistant.nlu.normalize import basic_clean
 
@@ -26,6 +26,24 @@ _REPEAT_SCREEN = re.compile(
     r"(?:пожалуйста |еще раз |команду |фразу )*"
     r"(?:что (?:сейчас )?на экране|посмотри на экран|опиши экран)"
 )
+
+# У таких вопросов подписи и типы кнопок не заменяют изображение.
+_VISUAL = re.compile(
+    r"\b(?:что (?:(?:ты |у меня |там |сейчас |видишь |видно |происходит |открыто |показано )*)"
+    r"на (?:моем |всем |этом )?экране"
+    r"|(?:опиши|покажи) (?:мне )?(?:весь |мой )?экран|скриншот\w*|снимок экрана"
+    r"|(?:на |по |опиши |разбери |сравни |оцени |покажи |прочитай |объясни |проанализируй )"
+    r"(?:\w+ ){0,2}(?:картинк\w*|фотограф\w*|фото|рисунк\w*|рисунок|изображени\w*|диаграмм\w*"
+    r"|график\w*(?!\w| работы)|дизайн\w*|схем\w*)"
+    r"|иконк\w*|значок|значк\w*|цвет(?:а|ом|у)?|оттен\w*|нарисован\w*|изображен\w*|выглядит"
+    r"|(?:син|красн|зелен|желт|голуб|черн|бел|сер|оранжев|фиолетов|розов)"
+    r"(?:ий|ый|ой|ая|яя|ое|ее|ие|ые|ую|юю|ом|ем|ого|его))\b"
+)
+
+
+def visual_request(phrase: str) -> bool:
+    """Явная задача про вид экрана. Само разрешение на просмотр проверяется отдельно."""
+    return bool(_VISUAL.search(basic_clean(phrase)))
 
 
 @dataclass
@@ -57,9 +75,14 @@ class Refresh(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     wait_ms: int = Field(250, ge=0, le=2000, strict=True, description="Пауза перед чтением окна, мс")
+    image: bool = Field(False, strict=True, description="Разовый снимок, если без него цель не видна")
+    query: str = Field("", max_length=100, description="Часть подписи для поиска во всём списке окна")
 
 
-def refresh_tool() -> dict[str, Any]:
+def refresh_tool(*, allow_image: bool) -> dict[str, Any]:
+    schema = Refresh.model_json_schema()
+    if not allow_image:
+        del schema["properties"]["image"]
     return {
         "type": "function",
         "function": {
@@ -68,7 +91,7 @@ def refresh_tool() -> dict[str, Any]:
                 "Ещё раз посмотреть на активное окно без нажатий. Используй, если окно ещё загружается "
                 "или экран нужно обновить без действий. После действий экран обновляется сам."
             ),
-            "parameters": Refresh.model_json_schema(),
+            "parameters": schema,
         },
     }
 
@@ -78,7 +101,10 @@ def observe(
     task: LiveTask,
     *,
     vision: bool,
+    adaptive: bool,
+    view: Refresh,
     after_action: bool,
+    checked: CheckedTree | None,
     allowed: Callable[[], bool],
     time_left: Callable[[], float],
 ) -> Frame | None:
@@ -86,8 +112,13 @@ def observe(
     retry = False
     while task.checkpoint(hands_off=after_action) and allowed() and time_left() > 0:
         revision = task.revision
+        tree = checked.fresh(revision) if checked and (adaptive or not vision) else None
+        checked = None
         try:
-            frame = Frame.read(screen, vision, text_fallback=retry)
+            frame = Frame.read(
+                screen, vision, prefer_tree=adaptive, image_requested=view.image,
+                query=view.query.strip(), text_fallback=retry, checked=tree,
+            )
         except Exception as exc:
             # В ошибках UI Automation встречаются заголовки окон и пользовательские данные.
             log.debug("Не удалось прочитать экран Live (%s)", type(exc).__name__)

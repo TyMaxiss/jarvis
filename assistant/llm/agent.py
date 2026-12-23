@@ -30,8 +30,8 @@ from assistant.actions.registry import ArgsError, Risk, UnknownActionError
 from assistant.actions.screen import Screen
 from assistant.actions.winapi import WindowInfo
 from assistant.config import LlmConfig
-from assistant.live.desktop import Frame
-from assistant.live.observe import Refresh, ScreenReply, observe, refresh_tool, with_screen
+from assistant.live.desktop import CheckedTree, Frame
+from assistant.live.observe import Refresh, ScreenReply, observe, refresh_tool, visual_request, with_screen
 from assistant.live.plan import CONTROL_TOOLS, PROMPT, plan_tool
 from assistant.live.risk import NAVIGATION_TOOLS
 from assistant.live.runner import run_plan
@@ -221,6 +221,7 @@ class Agent:
         live: bool = False,
         request: str | None = None,
         task: LiveTask | None = None,
+        missing_target: bool = False,
     ) -> AgentResult:
         """Выполняет просьбу пользователя.
 
@@ -232,6 +233,7 @@ class Agent:
             live: режим коротких устных ответов с отдельной историей.
             request: id фразы для журнала: по нему История связывает фразу и действия.
             task: управление текущей задачей Live на ПК или телефоне.
+            missing_target: локальный поиск кнопки в окне уже не дал результата.
         """
         cancel = task.cancel if task else cancel or threading.Event()
         started = self._clock()
@@ -267,18 +269,32 @@ class Agent:
         frame: Frame | None = None
         previous = task.previous if task else ""
         live_screen = planning and self.can_observe(text, previous)
+        allow_image = live_screen and settings.active.vision and settings.live_view != "tree"
+        adaptive = allow_image and settings.live_view == "auto"
+        next_view = Refresh(image=adaptive and (missing_target or visual_request(text)))
+        checked: CheckedTree | None = None
+        screen_ms = 0.0
+        pictures = 0
         if planning and task:
             # В Live прямой ввод и describe_screen заменены планом и чтением связанного с ним окна.
             hidden = (*_HIDDEN_TOOLS, *_SCREEN_TOOLS, *CONTROL_TOOLS)
             tools = self._executor.registry.tools(exclude=hidden)
             if live_screen:
-                tools.append(refresh_tool())
+                tools.append(refresh_tool(allow_image=allow_image))
             if previous:
                 current = {**user, "content": (
                     f"[Исходная задача, в которой могли пройти отдельные шаги]\n{previous}\n"
                     f"[Уточнение. Учти уже сделанное и продолжи с нового состояния]\n{user['content']}"
                 )}
             system += PROMPT if live_screen else "\nПоказ экрана для этой задачи выключен."
+            if adaptive:
+                system += (
+                    "\nСначала используй элементы окна. Только если цель нельзя определить по элементам, "
+                    "вызови refresh_screen(image=true) для снимка. Не запрашивай картинку для проверки "
+                    "того, что уже видно в списке."
+                )
+            elif live_screen and not allow_image:
+                system += "\nДоступны только элементы окна. Снимков и нажатий по точке нет."
             system += {
                 Mode.ACT: "\nВыполняй шаги. Для нового окна нужен новый план.",
                 Mode.PLAN: "\nТолько покажи план. Перечисли все шаги за один ответ. Ничего не выполняй.",
@@ -301,10 +317,15 @@ class Agent:
                 break
             if live_screen and task and self._screen:
                 # Только перед следующим запросом модели. Внутри run_plan все проверки локальные.
+                before_view = self._clock()
                 frame = observe(
-                    self._screen, task, vision=settings.active.vision, after_action=bool(result.requests),
-                    allowed=still_allowed, time_left=time_left,
+                    self._screen, task, vision=allow_image, adaptive=adaptive, view=next_view,
+                    after_action=bool(result.requests), allowed=still_allowed,
+                    time_left=time_left, checked=checked,
                 )
+                checked = None
+                screen_ms += (self._clock() - before_view) * 1000
+                next_view = Refresh()
             elif not planning and not result.requests:
                 current, hidden = self._turn_context(text, user, now, live, cancel)
                 tools = self._executor.registry.tools(exclude=hidden)
@@ -319,10 +340,13 @@ class Agent:
             check = ScreenReply(frame, text) if live_screen and task and task.mode == Mode.ACT else None
             if live_screen:
                 messages[-1] = with_screen(messages[-1], frame)
+                pictures += int(bool(frame and frame.jpeg))
+            offered = tools
+            if frame and frame.available and frame.controls_ok:
+                offered = [*tools, plan_tool(points=frame.shot is not None)]
             try:
                 reply = client.complete(
-                    messages,
-                    [*tools, plan_tool()] if frame and frame.available else tools,
+                    messages, offered,
                     on_text=streamer.feed,
                     cancel=cancel,
                     timeout=min(settings.request_timeout, remaining),
@@ -355,6 +379,7 @@ class Agent:
                     self._finish(result, AgentStatus.ERROR, result.error, exchange)
                     break
                 retried_screen = True
+                next_view = Refresh(image=adaptive)
                 system += "\nЭкран обновлён по твоей просьбе. Продолжай задачу, не повторяя выполненные шаги."
                 continue
             exchange.append(reply.assistant_message())
@@ -379,15 +404,19 @@ class Agent:
                     exchange.append({"role": "tool", "tool_call_id": call.id, "content": skipped})
                     continue
                 if wait_for_view and task:
-                    step = self._refresh(len(result.steps) + 1, call.arguments, task, time_left)
+                    step, next_view = self._refresh(
+                        len(result.steps) + 1, call.arguments, task, time_left, allow_image=allow_image
+                    )
+                    checked = None
                     waited_for_view = True
                     refresh = True
-                elif call.name == "run_plan" and frame and frame.available and task:
+                elif call.name == "run_plan" and frame and frame.available and frame.controls_ok and task:
                     outcome = run_plan(
                         call.arguments, frame=frame, executor=self._executor, task=task,
                         phrase=text, confirmer=confirmer, time_left=time_left,
                     )
                     step = AgentStep(len(result.steps) + 1, call.name, {}, outcome.status.value, outcome.text)
+                    checked = outcome.checked
                     if outcome.finished:
                         finish = AgentStatus.DONE, outcome.text
                     else:
@@ -452,6 +481,8 @@ class Agent:
                 exchange = [user, {"role": "assistant", "content": reply_text}]
             self._remember(exchange)
         result.total_ms = (self._clock() - started) * 1000
+        if live_screen:
+            log.info("Экран Live: чтение %.0f мс, снимков для модели %d", screen_ms, pictures)
         log.info(
             "Агент: %s, запросов %d (нейросеть %.0f мс), инструментов %d, всего %.0f мс",
             result.status, result.requests, result.llm_ms, len(result.steps), result.total_ms,
@@ -467,18 +498,22 @@ class Agent:
 
     @staticmethod
     def _refresh(
-        number: int, raw: str, task: LiveTask, time_left: Callable[[], float]
-    ) -> AgentStep:
+        number: int, raw: str, task: LiveTask, time_left: Callable[[], float], *, allow_image: bool
+    ) -> tuple[AgentStep, Refresh]:
         """Просьба о новом кадре. Сам захват произойдёт при следующем обращении к модели."""
         try:
             request = Refresh.model_validate_json(raw)
         except ValidationError:
-            return AgentStep(number, "refresh_screen", {}, "error", "Укажи wait_ms от 0 до 2000")
-        if not task.delay(request.wait_ms / 1000, time_left=time_left):
+            return AgentStep(number, "refresh_screen", {}, "error", "Проверь параметры запроса"), Refresh()
+        if request.image and not allow_image:
+            return AgentStep(number, "refresh_screen", {}, "error", "Снимок недоступен"), Refresh()
+        # Для просмотра загружающегося окна оставляем небольшую паузу. Поиск и снимок нужны сразу.
+        immediate = (request.image or request.query.strip()) and "wait_ms" not in request.model_fields_set
+        if not task.delay(0 if immediate else request.wait_ms / 1000, time_left=time_left):
             if task.active and time_left() <= 0:
-                return AgentStep(number, "refresh_screen", {}, "error", _TIMEOUT_REPLY)
-            return AgentStep(number, "refresh_screen", {}, "cancelled", "Ожидание остановлено")
-        return AgentStep(number, "refresh_screen", {}, "done", "Обновление экрана по запросу")
+                return AgentStep(number, "refresh_screen", {}, "error", _TIMEOUT_REPLY), Refresh()
+            return AgentStep(number, "refresh_screen", {}, "cancelled", "Ожидание остановлено"), Refresh()
+        return AgentStep(number, "refresh_screen", {}, "done", "Обновление экрана по запросу"), request
 
     def _screen_permitted(self, text: str, previous: str = "") -> bool:
         return bool(

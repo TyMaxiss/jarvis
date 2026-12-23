@@ -211,12 +211,17 @@ def test_upgrade_defaults_and_profile_change_keep_screen_preference(tmp_path: Pa
     config.write_text("general:\n  name: джарвис\nllm:\n  profile: openai\n", encoding="utf-8")
     store = SettingsStore(config, tmp_path / ".env")
     old = store.load()
+    assert old.llm.live_view == "auto" and old.llm.live_screen_mode == "image"
+    assert not needs_restart({"llm": {"live_view": "tree"}})
+    assert store.update({"llm": {"live_view": "tree"}}).llm.live_screen_mode == "text"
+    assert store.load().llm.screen_mode == "image"
     assert old.llm.auto_screen and old.llm.screen_mode == "image" and not old.general.confirm_powershell
     assert not needs_restart({"llm": {"auto_screen": False}, "general": {"confirm_powershell": True}})
     store.update({"llm": {"auto_screen": False}, "general": {"confirm_powershell": True}})
     store.update_llm("ollama", {"model": "qwen3:8b"})
     reloaded = SettingsStore(config, tmp_path / ".env").load()
     assert reloaded.llm.screen_mode == "request" and reloaded.general.confirm_powershell
+    assert reloaded.llm.live_view == "tree" and reloaded.llm.live_screen_mode == "request"
     assert store.update({"llm": {"auto_screen": True}}).llm.screen_mode == "text"
     assert store.update({"llm": {"enabled": False}}).llm.screen_mode == "off"
 
@@ -232,6 +237,7 @@ def test_settings_view_matches_interface(settings: SettingsStore) -> None:
     assert view["general"]["live_access"] == "ask" and view["general"]["live_access_until"] == 0
     assert view["general"]["confirm_powershell"] is False
     assert view["llm"]["auto_screen"] is True
+    assert view["llm"]["live_view"] == "auto"
     assert set(view["voice"]) == {
         "enabled", "wake_word", "push_to_talk", "push_to_talk_key", "push_to_talk_mode", "stop_key",
         "input_device", "wake_confidence", "followup_seconds", "live_timeout", "min_silence_ms", "sounds",
