@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -22,6 +23,8 @@ from assistant.live.risk import power_question, risky_click_title, risky_target
 from assistant.live.task import LiveTask, Mode, RetryKey
 from assistant.safety.confirm import Confirmer
 from assistant.safety.policy import Decision, SafetyPolicy, Verdict, shell_rule
+
+log = logging.getLogger(__name__)
 
 _CHECK_SECONDS = 1.5
 _TEXT_FIELDS = {"Edit", "ComboBox", "Document"}
@@ -463,6 +466,8 @@ def run_plan(
             return Outcome(result.status, f"Остановка на шаге {i}. {result.last_text}. Проверь экран.")
         if task.mode == Mode.PLAN or executor.dry_run:
             continue
+        check_start = time.monotonic()
+        waited = task.waited
         try:
             new_control = i < len(bindings) and bindings[i].step.follows_text
             if not binding.verify(new_control=new_control):
@@ -473,6 +478,11 @@ def run_plan(
                 StepStatus.FAILED,
                 f"Шаг {i} уже сделан, результат не подтверждён. {exc}. Не повторяй его вслепую.",
             )
+        finally:
+            elapsed = time.monotonic() - check_start - (task.waited - waited)
+            if elapsed >= 0.2:
+                # Только длительность. Подпись элемента и содержимое окна могут быть личными.
+                log.info("Проверка Live: шаг %d, ожидание результата %.0f мс", start + i, elapsed * 1000)
     if task.mode == Mode.PLAN or executor.dry_run:
         return Outcome(StepStatus.DRY_RUN, task.summary(), True)
     if plan.done:

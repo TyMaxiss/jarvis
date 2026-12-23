@@ -397,3 +397,31 @@ def test_fast_win32_recheck_only_for_the_previously_selected_window(monkeypatch:
     user.GetForegroundWindow.return_value = 999
     assert _recheck_window(desktop, NOTEPAD).hwnd == 999
     fallback.assert_called_once()
+
+
+def test_delay_log_separates_local_checks_from_the_model_and_omits_window_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    from types import SimpleNamespace
+
+    from assistant.live import runner
+
+    now = [0.0]
+    w = adaptive(tool_reply(("run_plan", TWO)))
+    original = w.desktop.visible_elements
+
+    def slow_check(hwnd: int) -> Any:
+        if w.desktop.reads == 2:
+            now[0] += 0.5
+        return original(hwnd)
+
+    w.desktop.elements.append(replace(RESULT, name="Личный текст"))
+    monkeypatch.setattr(w.desktop, "visible_elements", slow_check)
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    with caplog.at_level(logging.INFO):
+        assert w.run().ok
+    assert "Проверка Live: шаг 1, ожидание результата 500 мс" in caplog.text
+    assert "Проверка Live: шаг 2" not in caplog.text
+    assert "снимков для модели 0" in caplog.text
+    assert "Личный текст" not in caplog.text

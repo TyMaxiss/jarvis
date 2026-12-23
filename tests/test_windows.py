@@ -112,6 +112,7 @@ def pump(seconds: float = 0.4, *, events: bool = False) -> None:
         if events:
             # Как обычное окно Windows, сразу отвечаем на синхронные запросы UI Automation.
             timeout = max(0, int((deadline - time.monotonic()) * 1000))
+            # QS_ALLINPUT, MWMO_INPUTAVAILABLE. Запросы к окну приходят также через SendMessage.
             user32.MsgWaitForMultipleObjectsEx(0, None, timeout, 0x04FF, 0x0004)
         else:
             time.sleep(0.01)
@@ -793,13 +794,12 @@ class TestScreen:
     @pytest.mark.parametrize("events", [False, True])
     def test_live_new_control_in_one_plan_on_windows(
         self, form: Form, registry: ActionRegistry, capfd: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch, events: bool,
+        events: bool,
     ) -> None:
         """Второй элемент невидим во время планирования. Обе команды выполняет UI Automation."""
         from unittest.mock import Mock, patch
 
         from assistant.actions.executor import ActionExecutor
-        from assistant.actions.screen import _Uia
         from assistant.config import LlmConfig
         from assistant.live.desktop import Frame
         from assistant.live.task import LiveTask, Mode
@@ -811,22 +811,6 @@ class TestScreen:
         from tests.llm_fakes import FakeOpenAI, factory_for, tool_reply
         from tests.test_live_plan import step
 
-        samples: list[str] = []
-
-        def measure(name: str) -> None:
-            method = getattr(_Uia, name)
-
-            def timed(*args: Any, **kwargs: Any) -> Any:
-                start = time.perf_counter()
-                try:
-                    return method(*args, **kwargs)
-                finally:
-                    samples.append(f"{name}={1000 * (time.perf_counter() - start):.0f}")
-
-            monkeypatch.setattr(_Uia, name, timed)
-
-        for operation in ("__init__", "elements", "press", "close"):
-            measure(operation)
         times: list[float] = []
 
         def reveal(control: int) -> None:
@@ -838,7 +822,7 @@ class TestScreen:
         form.on_click = reveal
         desktop = WindowsDesktop(skip_own=False)
         screen = Screen(desktop)
-        frame = while_pumping(lambda: Frame.read(screen, vision=False))
+        frame = while_pumping(lambda: Frame.read(screen, vision=False), events=events)
         index = {e.name: i for i, e in enumerate(frame.visible, 1)}
         assert frame.window.hwnd == form.hwnd and "Запомнить меня" not in index
         save = step(index["Сохранить"], "Сохранить", "Запомнить меня")
@@ -873,12 +857,13 @@ class TestScreen:
         assert "data:image/" not in str(fake.requests) and "«Запомнить меня»" not in str(fake.requests)
         assert not shot.called and presses.call_count == 2 and reads.call_count >= 3
         if os.environ.get("GITHUB_ACTIONS"):
+            kind = "с обработкой событий" if events else "с паузой 10 мс на цикл"
             with capfd.disabled():
                 print(
                     "\n::notice title=Live / UI Automation::Win32. Первый клик открыл вторую цель. "
                     f"Один запрос (имитация), 0 снимков, {reads.call_count + presses.call_count} обходов. "
                     f"Между WM_COMMAND {(times[1] - times[0]) * 1000:.0f} мс. "
-                    f"events={events}. {' '.join(samples)}",
+                    f"Окно {kind}.",
                     flush=True,
                 )
 

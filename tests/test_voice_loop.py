@@ -879,6 +879,7 @@ def test_live_button_allows_multiple_turns_and_stops_after_silence() -> None:
         ("Включи режим лайв", "Выключи режим Live"),
         ("Включи режим диалога", "Заверши диалог"),
         ("Включи в режим диалога", "Выключи режим диалога"),
+        ("Включив режим диалога", "Заверши диалог"),
         ("Включи полулайв", "Выключи полу лайв"),
     ],
 )
@@ -907,6 +908,18 @@ def test_live_start_by_name_end_by_voice_and_ordinary_mode_returns(start: str, e
     pauses = [detail for kind, detail in h.status.events if kind == "latency"]
     assert "пауза 448" in pauses[0] and "пауза 512" in pauses[1]
     assert h.stt.beams == [None, 1, 1, None]
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["Включив режим диалога, что я смогу делать?", "Скажи включи в режим диалога", "Не включай Live"],
+)
+def test_whisper_variants_only_start_live_as_standalone_commands(phrase: str) -> None:
+    h = Harness(np.concatenate([silence(300), speech(5002, 800), silence(1500)]))
+    h.stt.script = {**SCRIPT, 5002: phrase}
+    h.loop.push_to_talk()
+    h.run()
+    assert h.handled == [phrase] and not h.loop.live
 
 
 def test_live_barge_interrupts_playback_and_keeps_beginning_of_new_phrase() -> None:

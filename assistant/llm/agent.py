@@ -318,13 +318,14 @@ class Agent:
             if live_screen and task and self._screen:
                 # Только перед следующим запросом модели. Внутри run_plan все проверки локальные.
                 before_view = self._clock()
+                waited = task.waited
                 frame = observe(
                     self._screen, task, vision=allow_image, adaptive=adaptive, view=next_view,
                     after_action=bool(result.requests), allowed=still_allowed,
                     time_left=time_left, checked=checked,
                 )
                 checked = None
-                screen_ms += (self._clock() - before_view) * 1000
+                screen_ms += max(0, self._clock() - before_view - (task.waited - waited)) * 1000
                 next_view = Refresh()
             elif not planning and not result.requests:
                 current, hidden = self._turn_context(text, user, now, live, cancel)
