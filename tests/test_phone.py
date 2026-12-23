@@ -1099,3 +1099,22 @@ def test_phone_full_live_sends_without_prompt_but_asks_before_restart(
     assert phone.until("result")["ok"] == approve
     assert sum(m["type"] == "confirm" for m in phone.items) == 1 and not w.ask.questions
     assert w.desktop.clicks[1:] == ([(-450, 40, "left", False)] if approve else [])
+
+
+def test_phone_live_uses_fresh_screen_without_second_utterance(lan: SimpleNamespace) -> None:
+    from tests.llm_fakes import tool_reply
+    from tests.test_live_plan import FIRST, SECOND, TWO, World
+
+    w = World(tool_reply(("refresh_screen", {"wait_ms": 0})), tool_reply(("run_plan", TWO)), vision=True)
+    lan.model.agent = w.agent
+    lan.stt.script[5253] = "Включи сетку и примени параметры"
+    phone = lan.paired()
+    phone.send("listen", mode="live", live_controls=True, live_mode="act")
+    phone.until("listening")
+    phone.say(5253)
+    assert phone.until("result")["ok"]
+    assert phone.until("listening")["live"]
+    assert sum(m["type"] == "heard" for m in phone.items) == 1
+    assert w.desktop.pressed == [FIRST, SECOND] and w.desktop.frames == 2
+    assert len(w.fake.requests) == 2 and "data:image/" in str(w.fake.requests[1]["messages"])
+    assert "data:image/" not in str(phone.items)

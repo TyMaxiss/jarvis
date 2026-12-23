@@ -99,16 +99,24 @@ class Frame:
     jpeg: bytes | None
 
     @classmethod
-    def read(cls, screen: Screen, vision: bool) -> Frame:
+    def read(cls, screen: Screen, vision: bool, *, text_fallback: bool = False) -> Frame:
         desktop = screen.desktop
         window = desktop.target_window()
         elements = _read(desktop, window.hwnd)
         visible = [e for e in elements if worth_listing(e) or e.focused][:MAX_ELEMENTS]
         shot = image = jpeg = None
         if vision:
-            monitor, image = desktop.screenshot(window.hwnd)
-            shot, jpeg = _jpeg(monitor, image)
-        if _identity(desktop.target_window()) != _identity(window):
+            try:
+                monitor, image = desktop.screenshot(window.hwnd)
+                shot, jpeg = _jpeg(monitor, image)
+            except (ActionError, OSError):
+                # Снимок не получен даже при повторе. Номера элементов ещё
+                # пригодны, а клик по старым координатам останется недоступным.
+                if not text_fallback or not elements:
+                    raise
+                image = None
+        current = desktop.target_window()
+        if _identity(current) != _identity(window) or current.title != window.title:
             raise ActionError(_CHANGED)
         return cls(desktop, Tree(window, elements), visible, shot, image, jpeg)
 
@@ -138,6 +146,13 @@ class Frame:
                     line += f" {self.shot.to_shot(x, y)}"
             lines.append(line)
         return "\n".join(lines)
+
+    def window_changed(self) -> bool:
+        """Быстрая сверка после ожидания модели, без чтения элементов и снимка."""
+        try:
+            return _identity(self.desktop.target_window()) != _identity(self.window)
+        except (ActionError, OSError):
+            return True
 
     def current(self) -> Tree:
         """Только локальный обход. Смена окна запрещает продолжать старый план."""

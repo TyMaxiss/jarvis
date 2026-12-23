@@ -226,6 +226,12 @@ def test_terra_effort_applies_to_every_live_plan(level: str | None) -> None:
     for request in server.requests:
         assert request["model"] == model and request["reasoning"] == {"effort": level or "low"}
         assert str(request["input"]).count("data:image/") == 1
+    updated = server.requests[1]["input"]
+    assert "«Сетка» выкл" not in str(updated)
+    last = updated[-1]
+    assert last["type"] == "function_call_output" and last["call_id"] == "call_1"
+    assert "«Сетка» вкл" in last["output"][0]["text"]
+    assert last["output"][-1]["type"] == "input_image"
 
 
 @pytest.mark.parametrize("phrase,automatic", [("без экрана", True), ("Привет", False)])

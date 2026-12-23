@@ -254,6 +254,10 @@ def split_type_words(text: str) -> tuple[set[str], str]:
     return kinds, " ".join(words)
 
 
+class ElementNotFound(ActionError):
+    """Нет совпадения по подписи. Нажатия ещё не было."""
+
+
 def choose_element(elements: list[Element], text: str, kind: str = "", number: int = 1) -> Element:
     """Элемент по названию (и типу, если он указан); number — какой по счёту из равных.
 
@@ -290,7 +294,7 @@ def choose_element(elements: list[Element], text: str, kind: str = "", number: i
             raise ActionError(f"Не могу нажать {element.spoken()} — элемент сейчас неактивен")
         return element
     hint = f". Похожие: {', '.join(similar)}" if similar else ""
-    raise ActionError(f"Не нашёл «{text}» в окне{hint}")
+    raise ElementNotFound(f"Не нашёл «{text}» в окне{hint}")
 
 
 class Desktop(Protocol):

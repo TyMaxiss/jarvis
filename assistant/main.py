@@ -614,7 +614,10 @@ def build_core(
     agent = (
         make_agent(config.llm, executor, speaker, config.general.name, screen) if config.llm.enabled else None
     )
-    pipeline = Pipeline(matcher, executor, speaker, windows.active_window, agent=agent, screen=screen)
+    pipeline = Pipeline(
+        matcher, executor, speaker, windows.active_window, agent=agent, screen=screen,
+        is_app=lambda name: bool(index.alias(name) or index.search(name)),
+    )
     pipeline.live.select(config.voice.live_mode)
     return Core(index, registry, executor, normalizer, matcher, store, loaded, pipeline, journal_file,
                 log_dir / config.logging.file, alarms, screen)  # fmt: skip

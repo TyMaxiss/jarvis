@@ -195,8 +195,15 @@ def test_live_plan_roundtrip_and_replan_over_http(
     names = {tool["function"]["name"] for tool in first["tools"]}
     assert "run_plan" in names and not names.intersection({"click_screen", "click_ui_element", "hotkey"})
     before, initial = first["messages"][1]["content"]
-    after, current = second["messages"][1]["content"]
-    assert "«Сетка» выкл" in before["text"] and "«Сетка» вкл" in after["text"]
-    assert initial != current and json.dumps(second).count("data:image/") == 1
-    assert second["messages"][-1]["tool_call_id"] == "call_1"
-    assert second["messages"][-2]["tool_calls"][0]["function"]["name"] == "run_plan"
+    # Chat Completions принимает картинку только от user. Она относится к результату
+    # инструмента, а в исходной реплике во втором запросе остаётся только сама просьба.
+    original, call, after, photo = second["messages"][1:]
+    assert original["role"] == "user" and original["content"].endswith("Включи сетку")
+    assert "«Сетка» выкл" in before["text"] and "«Сетка» выкл" not in str(second)
+    assert call["tool_calls"][0]["function"]["name"] == "run_plan"
+    assert after["role"] == "tool" and after["tool_call_id"] == "call_1"
+    assert "«Сетка» вкл" in after["content"]
+    assert photo["role"] == "user"
+    current = photo["content"][-1]
+    assert current["type"] == "image_url" and initial != current
+    assert json.dumps(second).count("data:image/") == 1

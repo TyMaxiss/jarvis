@@ -719,6 +719,63 @@ class TestScreen:
                     flush=True,
                 )
 
+    def test_live_autonomous_screen_on_windows(
+        self, form: Form, registry: ActionRegistry, capfd: pytest.CaptureFixture[str]
+    ) -> None:
+        """Модель имитирована, оба плана и повторный запрос видят реальное окно Win32."""
+        from unittest.mock import Mock
+
+        from assistant.actions.executor import ActionExecutor
+        from assistant.config import LlmConfig
+        from assistant.live.desktop import Frame
+        from assistant.live.task import LiveTask, Mode
+        from assistant.llm.agent import Agent
+        from assistant.llm.client import LlmClient
+        from assistant.safety.confirm import StaticConfirmer
+        from assistant.safety.policy import SafetyPolicy
+        from tests.conftest import RecordingSpeaker
+        from tests.llm_fakes import FakeOpenAI, factory_for, text_reply, tool_reply
+        from tests.test_live_plan import step
+
+        screen = Screen(WindowsDesktop(skip_own=False))
+        frame = while_pumping(lambda: Frame.read(screen, vision=False))
+        assert frame.window.hwnd == form.hwnd
+        index = {e.name: i for i, e in enumerate(frame.visible, 1)}
+        check = step(index["Запомнить меня"], "Запомнить меня", "Запомнить меня вкл")
+        save = step(index["Сохранить"], "Сохранить")
+        fake = FakeOpenAI([
+            tool_reply(("run_plan", {"app": frame.window.process, "steps": [check]})),
+            tool_reply(("refresh_screen", {"wait_ms": 50})),
+            tool_reply(("run_plan", {"app": frame.window.process, "steps": [save]})),
+            text_reply("Готово."),
+        ])
+        settings = LlmConfig.model_validate({"profile": "ollama", "profiles": {"ollama": {"vision": True}}})
+        ask = StaticConfirmer(False)
+        speaker = RecordingSpeaker()
+        agent = Agent(
+            settings, ActionExecutor(registry, SafetyPolicy(), ask, Mock()), speaker, screen=screen,
+            client_factory=lambda: LlmClient(settings, factory=factory_for(fake)),
+        )
+        task = LiveTask(
+            Mode.ACT, "window", threading.Event(), speaker.say, lambda: None, input_tick=lambda: None
+        )
+        result = while_pumping(lambda: agent.run("Отметь флажок и сохрани", task=task, live=True))
+        pump(0.2)
+        assert result.ok and result.requests == 4 and speaker.said == ["Готово."]
+        assert form.clicked == [Form.REMEMBER, Form.SAVE] and form.checked() and not ask.questions
+        for i, request in enumerate(fake.requests):
+            body = str(request["messages"])
+            assert body.count("data:image/") == 1
+            assert ("«Запомнить меня» выкл" in body) == (i == 0)
+            assert ("«Запомнить меня» вкл" in body) == (i > 0)
+        if os.environ.get("GITHUB_ACTIONS"):
+            with capfd.disabled():
+                print(
+                    "\n::notice title=Live / Свежий экран::На форме Win32 одна фраза, два нажатия. "
+                    "Между ними экран обновился после действия и по запросу модели.",
+                    flush=True,
+                )
+
     def test_turn_context_uses_monitor_or_controls(self, form: Form) -> None:
         screen = Screen(WindowsDesktop(skip_own=False))
         caption, image = while_pumping(lambda: screen.snapshot(True))

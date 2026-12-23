@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 import uuid
@@ -16,8 +17,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from assistant.actions.executor import ActionExecutor, RunResult, StepResult, StepStatus
-from assistant.actions.registry import ActionError, ArgsError, UnknownActionError
-from assistant.actions.screen import Screen
+from assistant.actions.registry import ActionError, ArgsError, Risk, UnknownActionError
+from assistant.actions.screen import ElementNotFound, Screen
 from assistant.actions.winapi import WindowInfo
 from assistant.commands.loader import Command, render_reply, substitute
 from assistant.live.runner import bind_click
@@ -55,6 +56,7 @@ class CommandOutcome:
     matched: MatchedCommand
     run: RunResult
     reply: str | None = None
+    missing_element: bool = False
 
 
 @dataclass
@@ -106,7 +108,9 @@ class Pipeline:
         executor: исполнитель действий.
         speaker: кто произносит ответы.
         window_provider: функция, возвращающая активное окно (для условий when).
-        agent: агент нейросети для фраз, которых нет среди команд; None — нейросеть выключена.
+        agent: агент нейросети для сложных фраз. None — нейросеть выключена.
+        screen: активное окно для нажатий в Live.
+        is_app: есть ли указанное приложение или его псевдоним в локальном индексе.
     """
 
     def __init__(
@@ -117,6 +121,7 @@ class Pipeline:
         window_provider: Callable[[], WindowInfo],
         agent: Agent | None = None,
         screen: Screen | None = None,
+        is_app: Callable[[str], bool] | None = None,
     ) -> None:
         self._matcher = matcher
         self._executor = executor
@@ -126,6 +131,7 @@ class Pipeline:
         self._cancel = threading.Event()
         self.live = LiveSession()
         self._screen = screen
+        self._is_app = is_app
         # Голос и консоль могут прислать фразы одновременно — выполняем по одной.
         self._lock = threading.Lock()
         # Что ещё остановить вместе с задачей (stop): речь, прослушивание, вопрос «да/нет».
@@ -154,7 +160,10 @@ class Pipeline:
 
     def for_phone(self, speaker: Speaker) -> Pipeline:
         """Отдельная история и отмена. Матчер, права, журнал и очередь исполнения общие с ПК."""
-        phone = Pipeline(self._matcher, self._executor, speaker, self._window_provider, screen=self._screen)
+        phone = Pipeline(
+            self._matcher, self._executor, speaker, self._window_provider,
+            screen=self._screen, is_app=self._is_app,
+        )
         phone._lock = self._lock
         phone.live = LiveSession(mirror=self.live)
         return phone
@@ -338,6 +347,54 @@ class Pipeline:
             error=result.problem,
         )
 
+    def _live_route(
+        self, match: MatchResult, text: str, task: LiveTask | None
+    ) -> Literal["local", "try_click", "agent"]:
+        """Разобрать намерение до первого действия. Сценарии пользователя оставляем локальными."""
+        agent = self._agent
+        if not match.matched:
+            return "agent"
+        if task is None or agent is None or self._screen is None:
+            return "local"
+        candidates = match.matches
+        for found in candidates:
+            command = found.command
+            if (
+                command.source not in ("screen.yaml", "windows.yaml", "browser.yaml")
+                or command.when or command.confirm or len(command.steps) != 1
+            ):
+                return "local"
+            name = command.steps[0].action
+            if name not in (
+                "open_app", "open_url", "focus_window", "web_search", "click_ui_element", "type_text"
+            ):
+                return "local"
+            if name not in self._executor.registry:
+                return "local"
+            if self._executor.policy.base_risk(self._executor.registry.get(name)) is not Risk.SAFE:
+                return "local"
+        if not agent.can_observe(text, task.previous):
+            return "local"
+        key = agent.settings.active.api_key_env
+        if key and not os.environ.get(key, "").strip():
+            return "local"
+        for found in candidates:
+            if found.command.id == "click_element":
+                # У единственной кнопки сначала ищем подпись через UI Automation.
+                return "try_click" if len(candidates) == 1 and task.mode == Mode.ACT else "agent"
+            if found.command.id == "web_search" and found.phrase in ("найди {query}", "поищи {query}"):
+                # «Открой Telegram и найди чат» не должен запускать веб-поиск.
+                return "agent"
+            # «Открой первый результат» и «перейди в чат» относятся к содержимому окна.
+            target = None
+            if found.command.id == "open_app" and found.phrase.startswith(("открой ", "открыть ")):
+                target = found.slots.get("name")
+            elif found.command.id == "focus_window" and found.phrase.startswith("перейди "):
+                target = found.slots.get("title")
+            if target and self._is_app and not self._is_app(target):
+                return "agent"
+        return "local"
+
     def _handle(
         self, text: str, source: str, confirmer: Confirmer | None, request: str, *, live: bool,
         task: LiveTask | None = None,
@@ -348,8 +405,22 @@ class Pipeline:
         if self._cancel.is_set():
             return self._stopped(text)
 
-        if not match.matched:
-            log.info("«%s» не найдена локально (%s) — маршрут LLM", text, match.reason or match.status)
+        route = self._live_route(match, text, task)
+        outcomes: list[CommandOutcome] = []
+        if route != "agent":
+            for matched in match.matches:
+                outcome = self._run_command(matched, text, source, confirmer, request, task=task)
+                if route == "try_click" and outcome.missing_element:
+                    # Ни клика, ни вопроса ещё не было. После отказа или ошибки ввода повторять нельзя.
+                    break
+                outcomes.append(outcome)
+                if self._cancel.is_set() or not outcome.run.ok:
+                    break
+        if not outcomes:
+            if self._cancel.is_set():
+                return self._stopped(text)
+            reason = "задача в окне" if match.matched else match.reason or match.status
+            log.info("«%s» — маршрут LLM (%s)", text, reason)
             if match.status == "empty":
                 return PipelineResult(text, "llm", match, match_ms=match_ms, request=request)
             llm_agent = self._agent
@@ -382,12 +453,6 @@ class Pipeline:
                 request=request,
             )
 
-        outcomes: list[CommandOutcome] = []
-        for matched in match.matches:
-            outcome = self._run_command(matched, text, source, confirmer, request, task=task)
-            outcomes.append(outcome)
-            if self._cancel.is_set() or not outcome.run.ok:
-                break
         reply = " ".join(o.reply for o in outcomes if o.reply)
         if task is not None and task.mode != Mode.ACT and outcomes and all(o.run.ok for o in outcomes):
             reply = task.summary()
@@ -418,7 +483,10 @@ class Pipeline:
                             question += " " + prompt
         except (ActionError, ArgsError, UnknownActionError) as exc:
             log.warning("Команда %s: %s", command.id, exc)
-            return CommandOutcome(matched, RunResult([], StepStatus.FAILED), f"Не могу выполнить: {exc}")
+            return CommandOutcome(
+                matched, RunResult([], StepStatus.FAILED), f"Не могу выполнить: {exc}",
+                missing_element=isinstance(exc, ElementNotFound),
+            )
 
         run = self._executor.run(
             planned,
