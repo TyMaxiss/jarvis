@@ -64,6 +64,30 @@ def test_mixed_speech_removes_aligned_echo_instead_of_muting_new_speaker() -> No
     assert np.corrcoef(near, cleaned)[0, 1] > 0.98
 
 
+@pytest.mark.parametrize("gain", [0.14, -0.27])
+def test_direct_echo_keeps_quiet_parts_of_an_interruption(
+    gain: float, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rng = np.random.default_rng(216)
+    size = BLOCK_SIZE
+    source = rng.normal(0, 0.12, 16 * size)
+    playing = Playback(source, SAMPLE_RATE, 0, "Сейчас расскажу подробнее.")
+    guard = EchoGuard()
+    monkeypatch.setattr(echo_module, "time", SimpleNamespace(monotonic=lambda: now))
+    # Сначала в микрофоне только ответ. В перебивании чередуются громкие и тихие звуки.
+    near = rng.normal(size=len(source))
+    near[: 8 * size] = 0
+    near[8 * size :] *= np.repeat([0.08, 0.007, 0.08, 0.008, 0.077, 0.009, 0.085, 0.006], size)
+    for i, block in enumerate(blocks(to_int16(source * gain + near))):
+        now = (i + 4) * size / SAMPLE_RATE
+        cleaned = guard.filter(block, playing)
+        if i < 8:
+            assert not cleaned.any()
+        else:
+            expected = to_int16(near[i * size : (i + 1) * size])
+            assert np.std(cleaned.astype(np.float32) - expected) < 0.05 * np.std(expected)
+
+
 @pytest.mark.parametrize("next_sentence", [True, False])
 def test_speaker_delay_across_a_sentence_boundary(
     monkeypatch: pytest.MonkeyPatch, next_sentence: bool,

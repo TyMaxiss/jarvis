@@ -83,6 +83,8 @@ class _Reference:
         self._candidate: int | None = None
         self._position: int | None = None
         self._gains: deque[float] = deque(maxlen=24)
+        self._direct_gains: deque[float] = deque(maxlen=5)
+        self._direct_until = 0
         self._average = 0.0
         self._overlap = 0
         self._direct = 0
@@ -161,6 +163,7 @@ class _Reference:
             if pos < self._position or confidence <= 1.24:
                 return peak
             self._gains.clear()
+            self._direct_gains.clear()
             self._average = 0.0
             self._overlap = self._direct = 0
         self._position = pos
@@ -203,8 +206,15 @@ class _Reference:
         idx = int(scores.argmax())
         score = scores[idx]
         aligned = left + idx
+        if self._position > self._direct_until:
+            self._direct_gains.clear()
         if score > 0.6 and windows[idx] > 3:
             self._gains.append(float(np.sqrt(energy / windows[idx])))
+            # Усиление со знаком оцениваем только по почти точным совпадениям
+            # на одной и той же задержке, пока человек ещё не перебил ответ.
+            if score > 0.995 and aligned == offset:
+                self._direct_until = self._position + SAMPLE_RATE // 2
+                self._direct_gains.append(float((block @ ref[offset : offset + size]) / windows[idx]))
         novelty = self._novelty(mic, start + aligned)
         # Стабильный прямой сигнал можно вычесть даже у двух похожих голосов.
         self._direct = 5 if score > 0.94 else max(0, self._direct - 1)
@@ -220,6 +230,13 @@ class _Reference:
         # сигнал хотя бы в половину уровня текущего звука с поправкой на усиление.
         if novelty * min(level, 1.5) > 0.5 or (self._direct and level > 1.4 and score < 0.78):
             self._overlap = 6  # ~190 мс даём пройти и более тихим звукам слова
+        if self._overlap and len(self._direct_gains) >= 3 and score < 0.995:
+            # Во время перебивания самый похожий фрагмент уже может принадлежать
+            # человеку. Вычитаем голос по прежней задержке и усилению, чтобы не
+            # заглушать тихие слоги. Если сигнал стал заметно громче, оценка устарела.
+            residual = block - median(self._direct_gains) * ref[offset : offset + size]
+            if float(residual @ residual) < 1.05 * energy:
+                return np.clip(residual, -32768, 32767).astype(block.dtype)
         if not self._overlap or score > 0.9 or (not self._direct and novelty < 0.16):
             return np.zeros_like(block)
         if score < 0.25:
