@@ -867,6 +867,45 @@ class TestScreen:
                     flush=True,
                 )
 
+    def test_live_recovers_before_pressing_native_button(
+        self, form: Form, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
+    ) -> None:
+        """Сбой чтения одного дочернего элемента между двумя успешными обходами UIA."""
+        from assistant.actions.screen import _Uia
+        from assistant.live.desktop import Frame, locate
+
+        desktop = WindowsDesktop(skip_own=False)
+        screen = Screen(desktop)
+        frame = while_pumping(lambda: Frame.read(screen, vision=True, prefer_tree=True), events=True)
+        save = frame.seen.unique_control("Сохранить")
+        assert frame.shot is None
+        original = _Uia._element
+        failures = 0
+
+        def read(uia: _Uia, item: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal failures
+            if not failures and item.CachedName == "Запомнить меня":
+                failures += 1
+                # Воспроизводим ValueError ctypes без гонки с закрытием настоящего окна.
+                return ctypes.POINTER(ctypes.c_int)().contents
+            return original(uia, item, *args, **kwargs)
+
+        monkeypatch.setattr(_Uia, "_element", read)
+        while_pumping(
+            lambda: desktop.press(form.hwnd, lambda items: locate(items, save), guard=frame.guard),
+            events=True,
+        )
+        pump(0.1)
+        assert failures == 1 and form.clicked == [Form.SAVE]
+        if os.environ.get("GITHUB_ACTIONS"):
+            with capfd.disabled():
+                print(
+                    "\n::notice title=Live / восстановление окна::Win32, UI Automation. "
+                    "Смоделирован ValueError ctypes при чтении флажка. После повторной проверки "
+                    "кнопка «Сохранить» нажата ровно один раз.",
+                    flush=True,
+                )
+
     def test_turn_context_uses_monitor_or_controls(self, form: Form) -> None:
         screen = Screen(WindowsDesktop(skip_own=False))
         caption, image = while_pumping(lambda: screen.snapshot(True))

@@ -400,7 +400,9 @@ def run_plan(
     except ValidationError as exc:
         error = exc.errors(include_input=False)[0]
         field = ".".join(str(item) for item in error["loc"])
-        return Outcome(StepStatus.FAILED, f"План отклонён до ввода. {field} — {error['msg'][:180]}")
+        reason = error["msg"].removeprefix("Value error, ")[:180]
+        detail = f"{field} — {reason}" if field else reason
+        return Outcome(StepStatus.FAILED, f"План отклонён до ввода. {detail}")
     except (ActionError, ArgsError, UnknownActionError) as exc:
         return Outcome(StepStatus.FAILED, f"План отклонён до ввода. {exc}")
 

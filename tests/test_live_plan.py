@@ -290,7 +290,8 @@ def test_real_button_label_wins_over_model_and_paired_phone_bypass(name: str) ->
 )
 def test_bad_last_step_rejects_full_plan(bad: dict[str, Any]) -> None:
     w = World(tool_reply(("run_plan", plan(step(1, "Сетка"), bad))), text_reply("Не получилось."))
-    assert w.run().steps[0].status == "failed"
+    failed = w.run().steps[0]
+    assert failed.status == "failed" and "Value error" not in failed.text
     assert not w.desktop.pressed
 
 

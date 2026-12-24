@@ -9,7 +9,14 @@ from statistics import median
 
 import numpy as np
 
-from assistant.audio.capture import SAMPLE_RATE
+from assistant.audio.capture import BLOCK_SIZE, SAMPLE_RATE
+
+# Звук ещё доходит до микрофона, когда проигрыватель уже перешёл к следующей фразе.
+_TAIL_SECONDS = 0.8
+_WINDOW = np.hanning(BLOCK_SIZE).astype(np.float32)
+_DECAY = np.array([0.6**3, 0.6**2, 0.6, 1], dtype=np.float32)[:, None]
+# Маленькие динамики и шумоподавление микрофона сильнее ослабляют низкие частоты.
+_HIGHPASS = np.minimum(np.fft.rfftfreq(BLOCK_SIZE, 1 / SAMPLE_RATE) / 1000, 1).astype(np.float32)
 
 
 @dataclass(frozen=True, eq=False)
@@ -31,49 +38,142 @@ class EchoGuard:
     """
 
     def __init__(self) -> None:
-        self._playing: Playback | None = None
-        self._reference = np.empty(0, np.float32)
+        self._current: _Reference | None = None
+        self._previous: _Reference | None = None
         self._tail_until = 0.0
+        self.suppressed = False
+
+    @property
+    def texts(self) -> tuple[str, ...]:
+        """Фразы, которые ещё могут звучать в микрофоне на границе предложений."""
+        return tuple(
+            ref.playing.text for ref in (self._previous, self._current)
+            if ref is not None and ref.playing.text and (ref is self._current or not ref.finished)
+        )
+
+    def filter(self, block: np.ndarray, playing: Playback | None) -> np.ndarray:
+        now = time.monotonic()
+        original = block
+        if self._current is not None and playing is not self._current.playing:
+            self._current.finish(now)
+            self._previous, self._current = self._current, None
+            self._tail_until = now + _TAIL_SECONDS
+        if self._previous is not None:
+            if playing is self._previous.playing:
+                self._current, self._previous = self._previous, None
+            elif now > self._tail_until or self._previous.finished:
+                self._previous = None
+            else:
+                block = self._previous.filter(block, now)
+        if playing is not None:
+            if self._current is None:
+                self._current = _Reference(playing)
+            block = self._current.filter(block, now)
+        self.suppressed = block is not original and not block.any()
+        return block
+
+
+class _Reference:
+    """Привязка одной фразы проигрывателя к звуку в микрофоне."""
+
+    def __init__(self, playing: Playback) -> None:
+        self.playing = playing
+        self._delays = np.empty(0)
+        self._start = 0
         self._candidate: int | None = None
         self._position: int | None = None
         self._gains: deque[float] = deque(maxlen=24)
         self._average = 0.0
         self._overlap = 0
-
-    def _begin(self, playing: Playback) -> None:
-        self._playing = playing
+        self._direct = 0
         audio = playing.audio
         if playing.rate != SAMPLE_RATE:
             indices = np.arange(0, len(audio), playing.rate / SAMPLE_RATE)
             audio = np.interp(indices, np.arange(len(audio)), audio)
         samples = np.asarray(audio, dtype=np.float32)
         # Единичная средняя мощность. Оригинальный буфер проигрывателя не меняем.
-        self._reference = samples / max(float(np.sqrt(np.mean(samples * samples))), 1e-6)
-        self._candidate = self._position = None
-        self._gains.clear()
-        self._average = 0.0
-        self._overlap = 0
+        normalized = samples / max(float(np.sqrt(np.mean(samples * samples))), 1e-6)
+        # Первое и последнее слова могут пересекать границу блока микрофона.
+        self._reference = np.pad(normalized, BLOCK_SIZE)
 
-    def filter(self, block: np.ndarray, playing: Playback | None) -> np.ndarray:
-        now = time.monotonic()
-        if playing is not None:
-            self._tail_until = now + 0.3
-            if playing is not self._playing:
-                self._begin(playing)
-        elif self._playing is not None and now > self._tail_until:
-            self._playing = None
-            self._reference = np.empty(0, np.float32)
-        if self._playing is None:
-            return block
+    def finish(self, now: float) -> None:
+        """После перебивания оставляем в фильтре только ту часть, которая успела прозвучать."""
+        end = BLOCK_SIZE + max(0, round((now - self.playing.started) * SAMPLE_RATE))
+        if end + BLOCK_SIZE < len(self._reference):
+            self._reference = self._reference[: end + BLOCK_SIZE]
+            self._reference[end:] = 0  # это наша копия, исходный звук не меняем
 
+    @property
+    def finished(self) -> bool:
+        return self._position is not None and self._position >= len(self._reference) - BLOCK_SIZE
+
+    def _novelty(self, mic: np.ndarray, position: int) -> float:
+        """Доля сигнала на частотах, которых почти нет в озвучке."""
+        # В комнате и при автоусилении амплитуда и фаза меняются сильнее, чем спектр.
+        # Для отражений сохраняем затухающие частоты последних десятков миллисекунд.
+        count = min(len(_DECAY), position // BLOCK_SIZE + 1)
+        end = position + BLOCK_SIZE
+        frames = self._reference[end - count * BLOCK_SIZE : end].reshape(count, BLOCK_SIZE)
+        spectra = np.abs(np.fft.rfft(frames * _WINDOW))
+        spectrum = (spectra * _DECAY[-count:]).max(axis=0)
+        sound = np.abs(np.fft.rfft(mic * _WINDOW))
+        sound /= max(float(np.linalg.norm(sound)), 1e-8)
+        filtered = spectrum * _HIGHPASS
+        filtered /= max(float(np.linalg.norm(filtered)), 1e-8)
+        original = spectrum / max(float(np.linalg.norm(spectrum)), 1e-8)
+        closest = filtered if sound @ filtered > sound @ original else original
+        return float(np.linalg.norm(np.maximum(0, sound - 2 * closest)))
+
+    def _track(self, mic: np.ndarray, ref: np.ndarray, start: int) -> float:
+        # Немного усиливаем высокие частоты, чтобы одинаковые гласные не давали
+        # сильных ложных совпадений. Следим за постоянной задержкой прямого звука.
+        x, y = np.empty_like(mic), np.empty_like(ref)
+        x[0] = y[0] = 0
+        x[1:] = mic[1:] - 0.90 * mic[:-1]
+        y[1:] = ref[1:] - 0.90 * ref[:-1]
+        power = np.cumsum(np.r_[0.0, y * y], dtype=np.float64)
+        windows = np.maximum(power[len(x):] - power[:-len(x)], 1e-8)
+        corr = np.correlate(y, x, mode="valid") / np.sqrt(max(float(x @ x), 1e-8) * windows)
+        peak = float(np.max(np.abs(corr)))
+        # Каждая позиция соответствует задержке между выходом и входом. Старые
+        # оценки смещаются на один блок микрофона, даже если его прочитали позже.
+        delta = self._start - start
+        incoming, old = max(0, delta), max(0, -delta)
+        n = min(len(self._delays) - old, len(corr) - incoming)
+        if n > 0:
+            corr[incoming : incoming + n] += 0.76 * self._delays[old : old + n]
+        self._start, self._delays = start, corr
+        best = int(np.abs(corr).argmax())
+        pos = start + best
+        confidence = abs(corr[best])
+        # В гулкой комнате пик бывает слабым, но следует за голосом несколько
+        # блоков подряд. Отдельная похожая гласная пользователя этого не даёт.
+        repeated = self._candidate is not None and abs(pos - self._candidate) <= 8
+        self._candidate = pos if confidence > 0.45 else None
+        if n <= 0 or peak < 0.22 or (confidence < 0.86 and not repeated):
+            return peak
+        # Позднее отражение не должно сдвигать уже найденный прямой сигнал.
+        if self._position is not None and abs(pos - self._position) > 8:
+            if pos < self._position or confidence <= 1.24:
+                return peak
+            self._gains.clear()
+            self._average = 0.0
+            self._overlap = self._direct = 0
+        self._position = pos
+        return peak
+
+    def filter(self, block: np.ndarray, now: float) -> np.ndarray:
         size = len(block)
+        self._start += size
         if self._candidate is not None:
             self._candidate += size
         if self._position is not None:
             self._position += size
+        if self.finished:
+            return block
         self._overlap = max(0, self._overlap - 1)
         # Открытие устройства, буферы Windows и звук в комнате дают разную задержку.
-        at = int((now - self._playing.started) * SAMPLE_RATE)
+        at = int((now - self.playing.started) * SAMPLE_RATE) + BLOCK_SIZE
         start = max(0, at - SAMPLE_RATE)
         ref = self._reference[start : max(0, at + SAMPLE_RATE // 10)]
         if len(ref) < size:
@@ -84,44 +184,41 @@ class EchoGuard:
         if not energy:
             return block
 
-        # Нормированная корреляция для всех возможных сдвигов за один проход.
-        corr = np.correlate(ref, mic, mode="valid")
-        power = np.cumsum(np.r_[0.0, ref * ref], dtype=np.float64)
-        windows = np.maximum(power[size:] - power[:-size], 1e-8)
-        scores = np.abs(corr) / np.sqrt(energy * windows)
-        best = int(scores.argmax())
-        peak = scores[best]
-        # Даже похожие гласные двух голосов могут совпасть в одном блоке. Для привязки
-        # нужны два совпадения с одинаковой задержкой (с допуском в несколько сэмплов).
-        if peak > 0.5:
-            pos = start + best
-            if self._candidate is not None and abs(pos - self._candidate) <= 5:
-                if self._position is None or abs(pos - self._position) > 20:
-                    self._gains.clear()
-                self._position = pos
-            self._candidate = pos
-        if self._position is None or not start <= self._position < start + len(scores):
-            return np.zeros_like(block) if peak > 0.9 else block
+        peak = self._track(mic, ref, start)
+        if self._position is None or not start <= self._position <= start + len(ref) - size:
+            return np.zeros_like(block) if peak > 0.76 else block
 
         offset = self._position - start
-        left = max(0, offset - 4)
-        aligned = left + int(scores[left : offset + 5].argmax())
-        score = scores[aligned]
-        if score > 0.48:
-            self._position = start + aligned
-            if score > 0.6 and windows[aligned] > 3:
-                self._gains.append(float(np.sqrt(energy / windows[aligned])))
-        if self._gains:
+        left = max(0, offset - 5)
+        right = min(len(ref) - size, offset + 5)
+        sub = ref[left : right + size]
+        corr = np.correlate(sub, mic, mode="valid")
+        power = np.cumsum(np.r_[0.0, sub * sub], dtype=np.float64)
+        windows = np.maximum(power[size:] - power[:-size], 1e-8)
+        scores = np.abs(corr) / np.sqrt(energy * windows)
+        idx = int(scores.argmax())
+        score = scores[idx]
+        aligned = left + idx
+        if score > 0.6 and windows[idx] > 3:
+            self._gains.append(float(np.sqrt(energy / windows[idx])))
+        novelty = self._novelty(mic, start + aligned)
+        # Стабильный прямой сигнал можно вычесть даже у двух похожих голосов.
+        self._direct = 5 if score > 0.94 else max(0, self._direct - 1)
+        level = 1.0
+        if len(self._gains) >= 2 or (self._direct and self._gains):
             # В коротких паузах ещё слышны отражения двух предыдущих блоков.
-            recent = windows[max(0, aligned - 2 * size) : aligned + 1].max()
-            expected = 0.65 * windows[aligned] + 0.35 * recent
+            recent = ref[max(0, aligned - 2 * size) : aligned + size]
+            expected = 0.65 * windows[idx] + 0.35 * float(recent @ recent) * size / len(recent)
             self._average = 0.9 * self._average + 0.1 * expected
-            level = np.sqrt(energy / (max(expected, 0.22 * self._average) + 1))
-            if len(self._gains) >= 2 and score < 0.78 and level > 1.4 * median(self._gains):
-                self._overlap = 6  # ~190 мс даём пройти и более тихим звукам слова
-        if not self._overlap or score > 0.9:
-            return np.zeros_like(block) if peak > 0.45 else block
+            level = np.sqrt(energy / (max(expected, 0.22 * self._average) + 1)) / median(self._gains)
+        # В затухающем хвосте даже слабый фоновый шум меняет спектр. При
+        # сильном эхе одного скачка громкости тоже недостаточно. Ищем новый
+        # сигнал хотя бы в половину уровня текущего звука с поправкой на усиление.
+        if novelty * min(level, 1.5) > 0.5 or (self._direct and level > 1.4 and score < 0.78):
+            self._overlap = 6  # ~190 мс даём пройти и более тихим звукам слова
+        if not self._overlap or score > 0.9 or (not self._direct and novelty < 0.16):
+            return np.zeros_like(block)
         if score < 0.25:
             return block
-        residual = mic - (corr[aligned] / windows[aligned]) * ref[aligned : aligned + size]
+        residual = mic - (corr[idx] / windows[idx]) * ref[aligned : aligned + size]
         return np.clip(residual, -32768, 32767).astype(block.dtype)

@@ -527,9 +527,10 @@ class WindowsDesktop:
     def visible_elements(self, hwnd: int) -> list[Element]:
         return self._call(lambda uia: [e for e, _ in uia.elements(hwnd)], "Не удалось прочитать окно вовремя")
 
-    def live_elements(self, hwnd: int) -> list[Element]:
+    def live_elements(self, hwnd: int, *, require_complete: bool = False) -> list[Element]:
         return self._call(
-            lambda uia: [e for e, _ in uia.elements(hwnd, details=True)], "Окно не ответило вовремя"
+            lambda uia: [e for e, _ in uia.elements(hwnd, details=True, require_complete=require_complete)],
+            "Окно не ответило вовремя",
         )
 
     def look(self, hwnd: int) -> tuple[Rect, Image.Image, list[Element]]:
@@ -545,7 +546,7 @@ class WindowsDesktop:
     def dialog_elements(self, hwnd: int) -> list[Element]:
         """Полные подписи элементов одного диалога, без снимка экрана."""
         return self._call(
-            lambda uia: [e for e, _ in uia.elements(hwnd, full_names=True)],
+            lambda uia: [e for e, _ in uia.elements(hwnd, full_names=True, require_complete=True)],
             "Не удалось прочитать диалог вовремя",
         )
 
@@ -557,7 +558,7 @@ class WindowsDesktop:
         deadline = time.monotonic() + self._timeout
 
         def work(uia: _Uia) -> bool:
-            pairs = uia.elements(hwnd, full_names=True)
+            pairs = uia.elements(hwnd, full_names=True, require_complete=True)
             button = choose([e for e, _ in pairs])
             if button is None or button.kind != "Button" or not button.enabled:
                 return False
@@ -595,7 +596,7 @@ class WindowsDesktop:
                 guard()
 
         def work(uia: _Uia) -> tuple[Element, str]:
-            pairs = uia.elements(hwnd, details=guard is not None)
+            pairs = uia.elements(hwnd, details=guard is not None, require_complete=True)
             element = choose([e for e, _ in pairs])
             chosen.append(element)
             native = next(item for e, item in pairs if e is element)
@@ -678,11 +679,14 @@ class WindowsDesktop:
             except ActionError as exc:
                 outcome.append((False, ActionError(str(exc))))
             except Exception as exc:
-                # Здесь же: объекты COM из исключения не должны пережить CoUninitialize.
-                log.warning("UI Automation: %s", exc, exc_info=True)
-                outcome.append(
-                    (False, ActionError(f"UI Automation не смогла прочитать окно ({type(exc).__name__})"))
-                )
+                # Объекты COM из исключения не должны пережить CoUninitialize.
+                # Текст исключения провайдера может содержать данные из окна.
+                log.warning("Ошибка доступа к окну (%s)", type(exc).__name__)
+                if started is not None and started.is_set():
+                    message = "Не удалось проверить результат действия. Проверьте окно перед повтором."
+                else:
+                    message = "Не удалось прочитать окно. Попробуйте ещё раз, когда оно загрузится."
+                outcome.append((False, ActionError(message)))
             finally:
                 comtypes.CoUninitialize()
 
@@ -691,10 +695,11 @@ class WindowsDesktop:
         thread = threading.Thread(target=target, name="uia", daemon=True)
         thread.start()
         deadline = time.monotonic() + self._timeout
+        waiting_for_press = started
         while thread.is_alive() and time.monotonic() < deadline:
-            if started is not None and started.is_set():
+            if waiting_for_press is not None and waiting_for_press.is_set():
                 deadline = min(deadline, time.monotonic() + _PRESS_GRACE)
-                started = None
+                waiting_for_press = None
             thread.join(0.05)
         if not outcome:
             raise _Late(late)
@@ -714,11 +719,16 @@ class _Uia:
     def __init__(self, module_lock: threading.Lock | None) -> None:
         self.module: Any = None
         self.automation: Any = None
+        # ctypes поднимает ValueError при обращении к нулевому указателю COM.
+        self._read_errors = (
+            ValueError, ArithmeticError, OSError, ctypes.ArgumentError, AttributeError, NotImplementedError,
+        )
         if module_lock is None:
             return
         import comtypes
         import comtypes.client
 
+        self._read_errors += (comtypes.COMError,)
         with module_lock:
             self.module = comtypes.client.GetModule("UIAutomationCore.dll")
         try:
@@ -728,7 +738,7 @@ class _Uia:
             # Зависшая программа не держит запрос дольше нескольких секунд.
             self.automation.ConnectionTimeout = 2000
             self.automation.TransactionTimeout = 5000
-        except (OSError, AttributeError, comtypes.COMError):
+        except (OSError, ValueError, ctypes.ArgumentError, AttributeError, comtypes.COMError):
             self.automation = comtypes.client.CreateObject(
                 CLSID_CUIAUTOMATION, interface=self.module.IUIAutomation
             )
@@ -745,51 +755,108 @@ class _Uia:
 
     def elements(
         self, hwnd: int, *, full_names: bool = False, details: bool = False,
+        require_complete: bool = False,
     ) -> list[tuple[Element, Any]]:
-        """Видимые элементы окна (представление «элементы управления») с их объектами COM."""
+        """Читаем заново не более одного раза, только до выбора цели и любых действий."""
+        reduced = False
+        for retry in (False, True):
+            try:
+                found = self._find(hwnd, details, reduced)
+                if not found:
+                    raise ValueError
+                length = found.Length
+                if not isinstance(length, int) or length < 0:
+                    raise ValueError
+            except self._read_errors as exc:
+                log.debug("UI Automation, запрос элементов (%s)", type(exc).__name__)
+                if retry:
+                    break
+                reduced = True
+                continue
+            result = []
+            missing = 0
+            for index in range(length):
+                try:
+                    item = found.GetElement(index)
+                    if not item:
+                        raise ValueError
+                    if reduced and item.CachedIsOffscreen:
+                        continue
+                    element = self._element(item, full_names, details, with_state=not reduced)
+                except self._read_errors as exc:
+                    # Одно исчезнувшее поле не должно лишить модель описания остальных.
+                    if not missing:
+                        log.debug("UI Automation, элемент %d (%s)", index, type(exc).__name__)
+                    missing += 1
+                    if not retry:
+                        break
+                    continue
+                result.append((element, item))
+            if not missing or (retry and result and not require_complete):
+                return result
+        # Неполный список мог изменить нумерацию, скрыть вторую такую же кнопку
+        # или поле пароля. По нему нельзя нажимать или проверять результат шага.
+        raise ActionError("Не удалось проверить элементы окна. Попробуйте ещё раз, когда оно загрузится.")
+
+    def _find(self, hwnd: int, details: bool, reduced: bool) -> Any:
         automation = self.automation
         root = automation.ElementFromHandle(hwnd)
+        if not root:
+            raise ValueError
         cache = automation.CreateCacheRequest()
-        for prop in (UIA_NAME, UIA_CONTROL_TYPE, UIA_BOUNDING_RECTANGLE, UIA_IS_ENABLED, UIA_IS_OFFSCREEN):
+        for prop in (
+            UIA_NAME, UIA_CONTROL_TYPE, UIA_BOUNDING_RECTANGLE, UIA_IS_ENABLED, UIA_IS_OFFSCREEN,
+            UIA_IS_PASSWORD,
+        ):
             cache.AddProperty(prop)
         if details:
-            for prop in (
-                UIA_HAS_KEYBOARD_FOCUS, UIA_AUTOMATION_ID, UIA_IS_PASSWORD,
-                UIA_SELECTION_ITEM_IS_SELECTED, UIA_TOGGLE_STATE,
-            ):
+            for prop in (UIA_HAS_KEYBOARD_FOCUS, UIA_AUTOMATION_ID):
                 cache.AddProperty(prop)
-        condition = automation.CreateAndCondition(
-            automation.ControlViewCondition, automation.CreatePropertyCondition(UIA_IS_OFFSCREEN, False)
+            if not reduced:
+                cache.AddProperty(UIA_SELECTION_ITEM_IS_SELECTED)
+                cache.AddProperty(UIA_TOGGLE_STATE)
+        # Некоторые провайдеры не поддерживают сложное условие или свойства шаблонов.
+        condition = automation.ControlViewCondition
+        if not reduced:
+            condition = automation.CreateAndCondition(
+                condition, automation.CreatePropertyCondition(UIA_IS_OFFSCREEN, False)
+            )
+        return root.FindAllBuildCache(TREE_SCOPE_DESCENDANTS, condition, cache)
+
+    def _element(self, item: Any, full_names: bool, details: bool, *, with_state: bool) -> Element:
+        box = item.CachedBoundingRectangle
+        kind = CONTROL_TYPES.get(item.CachedControlType, "Custom")
+        protected = item.CachedIsPassword
+        if not isinstance(protected, int):
+            raise ValueError
+        password = bool(protected)
+        name = "Поле пароля" if password else item.CachedName or ""
+        return Element(
+            kind=kind,
+            name=name if full_names else clean_name(name),
+            rect=Rect(box.left, box.top, box.right, box.bottom),
+            enabled=not password and bool(item.CachedIsEnabled),
+            focused=details and bool(item.CachedHasKeyboardFocus),
+            password=password,
+            automation_id=(item.CachedAutomationId or "") if details and not password else "",
+            state=self._state(item, kind) if details and with_state and not password else "",
         )
-        found = root.FindAllBuildCache(TREE_SCOPE_DESCENDANTS, condition, cache)
-        result = []
-        for index in range(found.Length):
-            item = found.GetElement(index)
-            box = item.CachedBoundingRectangle
-            kind = CONTROL_TYPES.get(item.CachedControlType, "Custom")
-            password = details and bool(item.CachedIsPassword)
-            name = "Поле пароля" if password else item.CachedName or ""
-            state = ""
-            if details and kind == "CheckBox":
+
+    def _state(self, item: Any, kind: str) -> str:
+        # Не у каждого списка есть SelectionItem, а у флажка — Toggle. Ошибка
+        # преобразования необязательного VARIANT не делает недоступным сам элемент.
+        try:
+            if kind == "CheckBox":
                 value = item.GetCachedPropertyValue(UIA_TOGGLE_STATE)
                 if isinstance(value, int):
-                    state = {0: "выкл", 1: "вкл", 2: "частично"}.get(value, "")
-            if details and kind in ("RadioButton", "ListItem", "TabItem", "TreeItem"):
+                    return {0: "выкл", 1: "вкл", 2: "частично"}.get(value, "")
+            if kind in ("RadioButton", "ListItem", "TabItem", "TreeItem"):
                 selected = item.GetCachedPropertyValue(UIA_SELECTION_ITEM_IS_SELECTED)
                 if isinstance(selected, (bool, int)) and selected:
-                    state = "выбрано"
-            element = Element(
-                kind=kind,
-                name=name if full_names else clean_name(name),
-                rect=Rect(box.left, box.top, box.right, box.bottom),
-                enabled=bool(item.CachedIsEnabled),
-                focused=details and bool(item.CachedHasKeyboardFocus),
-                password=password,
-                automation_id=(item.CachedAutomationId or "") if details else "",
-                state=state,
-            )
-            result.append((element, item))
-        return result
+                    return "выбрано"
+        except self._read_errors as exc:
+            log.debug("UI Automation, состояние %s (%s)", kind, type(exc).__name__)
+        return ""
 
     def press(
         self, native: Any, element: Element, hwnd: int, pressing: threading.Event,

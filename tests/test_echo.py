@@ -1,10 +1,12 @@
 """Эхо колонок и перебивание в режиме Live. Звук воспроизводится в памяти."""
 
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from assistant.audio import echo as echo_module
 from assistant.audio.capture import BLOCK_SIZE, SAMPLE_RATE, resample, to_int16
 from assistant.audio.echo import EchoGuard, Playback
 from tests.test_voice_loop import Harness
@@ -26,10 +28,11 @@ def test_delayed_echo_at_different_volume_and_sample_rate(rate: int) -> None:
     assert np.array_equal(guard.filter(np.zeros_like(other), playing), np.zeros_like(other))
 
 
-def test_echo_does_not_cancel_answer_or_send_a_command() -> None:
-    class Speaking(FakeSpeech):
-        playback: Playback | None = None
+class Speaking(FakeSpeech):
+    playback: Playback | None = None
 
+
+def test_echo_does_not_cancel_answer_or_send_a_command() -> None:
     speaker = Speaking()
     h = Harness(silence(32), speech_out=speaker)
     h.loop.start_live()
@@ -59,3 +62,111 @@ def test_mixed_speech_removes_aligned_echo_instead_of_muting_new_speaker() -> No
     mixed = voice[6 * BLOCK_SIZE : 7 * BLOCK_SIZE] * 0.5 + near
     cleaned = guard.filter(to_int16(mixed), playing)
     assert np.corrcoef(near, cleaned)[0, 1] > 0.98
+
+
+@pytest.mark.parametrize("next_sentence", [True, False])
+def test_speaker_delay_across_a_sentence_boundary(
+    monkeypatch: pytest.MonkeyPatch, next_sentence: bool,
+) -> None:
+    """Даже через 600 мс слышен конец первой фразы. Слушать пользователя продолжаем."""
+    rng = np.random.default_rng(312)
+    chunk = BLOCK_SIZE / SAMPLE_RATE
+    monkeypatch.setattr(echo_module, "time", SimpleNamespace(monotonic=lambda: now))
+    guard = EchoGuard()
+    length, delay = 45, 19
+    first = Playback(rng.normal(0, 0.1, size=length * BLOCK_SIZE), SAMPLE_RATE, 0, "Длинный ответ")
+    second = Playback(rng.normal(0, 0.1, size=length * BLOCK_SIZE), SAMPLE_RATE, length * chunk, "Дальше")
+    voice = np.concatenate([first.audio, second.audio]) if next_sentence else first.audio
+    for i, block in enumerate(blocks(to_int16(voice * 0.7))):
+        now = (i + delay) * chunk
+        playing = first if now < second.started else (second if next_sentence else None)
+        assert not guard.filter(block, playing).any()
+    # Сразу после последнего звука из колонок в микрофоне — независимый сигнал.
+    now += chunk
+    near = to_int16(rng.normal(0, 0.08, size=BLOCK_SIZE))
+    np.testing.assert_array_equal(guard.filter(near, None), near)
+
+
+def test_reflections_do_not_cancel_running_live_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Несколько отражённых копий с разными задержками. Самая громкая периодически
+    # заглушает прямой звук, но в микрофоне нет второго голоса.
+    rng = np.random.default_rng(318)
+    sample = rng.normal(0, 0.06, size=SAMPLE_RATE * 2)
+    speaker = Speaking()
+    h = Harness(silence(32), speech_out=speaker)
+    h.loop.start_live()
+    h.loop.handle_events()
+    speaker.playback = Playback(sample, SAMPLE_RATE, 0.0, "Уже выполняю.")
+    monkeypatch.setattr(echo_module, "time", SimpleNamespace(monotonic=lambda: now))
+    mic = sample.copy()
+    for delay, gain in ((113, 0.72), (497, -0.4), (881, 0.6)):
+        mic[delay:] += sample[:-delay] * gain
+    mic *= 0.95 + 0.56 * np.sin(np.arange(len(mic)) * 9 / SAMPLE_RATE)
+    # Такое же окно 200 мс, как в Live. Даже один громкий блок считаем за речь.
+    h.loop._vad = lambda block: float(np.std(block) > 400)
+    for i, block in enumerate(blocks(to_int16(mic))):
+        now = i * BLOCK_SIZE / SAMPLE_RATE + 0.16
+        assert not h.loop._live_block(block, speaking=True, working=True)
+    assert not h.barged.is_set() and not speaker.stops and h.loop.live
+
+
+def test_vad_memory_does_not_count_suppressed_echo_as_an_interruption(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rng = np.random.default_rng(4118)
+    audio = rng.normal(0, 0.1, size=BLOCK_SIZE * 24)
+    speaker = Speaking()
+    h = Harness(silence(32), speech_out=speaker)
+    h.loop.start_live()
+    h.loop.handle_events()
+    speaker.playback = Playback(audio, SAMPLE_RATE, 0.0, "Открываю браузер.")
+    speaker.remaining = 100
+    monkeypatch.setattr(echo_module, "time", SimpleNamespace(monotonic=lambda: now))
+    # Силеро ещё выдаёт высокую вероятность речи даже на нескольких нулевых блоках.
+    h.loop._vad = lambda _: 0.95
+    for i, block in enumerate(blocks(to_int16(audio * 0.3))):
+        now = i * BLOCK_SIZE / SAMPLE_RATE + 0.1
+        h.loop.feed(block)
+    assert not speaker.stops and h.loop.live and not h.loop._segmenter.in_speech
+
+
+def test_transcript_check_includes_both_sentences_but_expires(monkeypatch: pytest.MonkeyPatch) -> None:
+    speaker = Speaking()
+    h = Harness(silence(32), speech_out=speaker)
+    h.loop.start_live()
+    h.loop.handle_events()
+    now = 0.0
+    monkeypatch.setattr(echo_module, "time", SimpleNamespace(monotonic=lambda: now))
+    speaker.playback = Playback(silence(320), SAMPLE_RATE, now, "Сделай громче.")
+    h.loop.feed(silence(32))
+    now = 0.32
+    speaker.playback = Playback(silence(320), SAMPLE_RATE, now, "Сейчас посмотрю.")
+    h.loop.feed(speech(5002, 32))
+    assert h.loop._is_echo("Сделай громче")
+    assert h.loop._is_echo("Громче. Сейчас посмотрю!")
+    assert not h.loop._is_echo("Сделай тише")
+    assert not h.loop._is_echo("Стоп")
+    h.loop._reset_audio_state()
+    speaker.playback = None
+    h.loop.feed(silence(32))
+    now = 2.0
+    h.loop.feed(speech(5002, 32))
+    assert not h.loop._is_echo("Сделай громче")
+
+
+def test_barge_does_not_filter_words_that_were_never_played(monkeypatch: pytest.MonkeyPatch) -> None:
+    rng = np.random.default_rng(815)
+    source = rng.normal(0, 0.1, size=BLOCK_SIZE * 24)
+    original = source.copy()
+    guard = EchoGuard()
+    playback = Playback(source, SAMPLE_RATE, 0, "Длинный ответ")
+    monkeypatch.setattr(echo_module, "time", SimpleNamespace(monotonic=lambda: now))
+    # Колонки успели проиграть 12 блоков, с задержкой в 4 блока.
+    for i, block in enumerate(blocks(to_int16(source * 0.4))):
+        now = (i + 4) * BLOCK_SIZE / SAMPLE_RATE
+        result = guard.filter(block, playback if i < 8 else None)
+        if i < 12:
+            assert not result.any()
+        else:
+            np.testing.assert_array_equal(result, block)
+    np.testing.assert_array_equal(source, original)

@@ -65,11 +65,11 @@ def _recheck_window(desktop: Desktop, expected: winapi.WindowInfo) -> winapi.Win
     return desktop.target_window()
 
 
-def _read(desktop: Desktop, hwnd: int) -> list[Element]:
+def _read(desktop: Desktop, hwnd: int, *, require_complete: bool = False) -> list[Element]:
     if not hwnd:
         return []
     if isinstance(desktop, WindowsDesktop):
-        return desktop.live_elements(hwnd)
+        return desktop.live_elements(hwnd, require_complete=require_complete)
     return desktop.visible_elements(hwnd)
 
 
@@ -249,7 +249,7 @@ class Frame:
         if not self.available or _identity(current) != _identity(self.window):
             raise ActionError(_CHANGED)
         if elements is None:
-            elements = _read(self.desktop, current.hwnd)
+            elements = _read(self.desktop, current.hwnd, require_complete=True)
             if _identity(_recheck_window(self.desktop, current)) != _identity(current):
                 raise ActionError(_CHANGED)
         return Tree(current, elements)

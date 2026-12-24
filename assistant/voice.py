@@ -256,7 +256,7 @@ class VoiceLoop:
         )
         self._live = False
         self._echo = EchoGuard()
-        self._playback_text = ""
+        self._playback_texts: tuple[str, ...] = ()
         self._on_barge = on_barge
         self._on_live_start = on_live_start
         self._session = live_session
@@ -492,11 +492,14 @@ class VoiceLoop:
         """
         playing = getattr(self._speech, "playback", None)
         block = self._echo.filter(block, playing)
-        event = self._segmenter.feed(block, self._vad(block))
+        # Silero помнит несколько предыдущих блоков. Обновляем его состояние,
+        # но отфильтрованное эхо не засчитываем как речь для перебивания.
+        probability = self._vad(block)
+        event = self._segmenter.feed(block, 0.0 if self._echo.suppressed else probability)
         if event is SegmentEvent.START:
-            self._playback_text = (
-                playing.text if playing is not None else getattr(self._speech, "playing_text", "")
-            )
+            self._playback_texts = self._echo.texts
+            if not self._playback_texts and (text := getattr(self._speech, "playing_text", "")):
+                self._playback_texts = (text,)
         if self.state is VoiceState.CAPTURING and self._segmenter.in_speech:
             # Whisper может работать, пока Vosk проверяет «стоп» и обновляет слова на экране.
             self._recognize_ahead()
@@ -722,7 +725,7 @@ class VoiceLoop:
             self._live_segmenter.reset()
             self._segmenter = self._normal_segmenter
             self._echo = EchoGuard()
-            self._playback_text = ""
+            self._playback_texts = ()
             self._report("live", "off")
         self._hold_buffer = []
         self._reset_audio_state()
@@ -984,13 +987,13 @@ class VoiceLoop:
 
     def _is_echo(self, text: str) -> bool:
         """Второй барьер на случай, когда микрофон сильно исказил воспроизводимую речь."""
-        if not self._playback_text:
+        if not self._playback_texts:
             return False
         clean = basic_clean(text)
         if not clean or is_stop_phrase(clean):
             return False
-        spoken = basic_clean(self._playback_text)
-        return clean == spoken or (" " in clean and f" {clean} " in f" {spoken} ")
+        spoken = [basic_clean(sentence) for sentence in self._playback_texts]
+        return clean in spoken or (" " in clean and f" {clean} " in f" {' '.join(spoken)} ")
 
     def _run_task(self, text: str) -> tuple[Any, bool]:
         """Выполняет фразу; если задан stop_spotter, тем временем слушает «стоп».

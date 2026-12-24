@@ -26,12 +26,15 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 
-from assistant.audio.capture import BLOCK_MS, ArraySource, resample, to_int16
+from assistant.audio import echo as echo_module
+from assistant.audio.capture import BLOCK_MS, BLOCK_SIZE, SAMPLE_RATE, ArraySource, resample, to_int16
+from assistant.audio.echo import Playback
 from assistant.audio.vad import SegmentEvent, SileroVAD, SpeechSegmenter
 from assistant.audio.wakeword import (
     Dictation,
@@ -56,7 +59,7 @@ from assistant.voice import (
     name_only_limit_ms,
 )
 from tests.conftest import NO_WINDOW, ROOT
-from tests.voice_fakes import FakeSpeech, FakeSTT, RecordingStatus
+from tests.voice_fakes import FakeSpeech, FakeSTT, RecordingStatus, blocks
 
 pytestmark = pytest.mark.skipif(os.environ.get("JARVIS_E2E") != "1", reason="включается через JARVIS_E2E=1")
 log = logging.getLogger(__name__)
@@ -735,10 +738,56 @@ def test_calibration_stop_over_speech(reference_piper: PiperTTS, vosk_model: obj
     )
 
 
-def test_assistant_speech_does_not_stop_itself(any_piper: PiperTTS, vosk_model: object) -> None:
+@pytest.fixture(scope="module")
+def echo_reply(any_piper: PiperTTS) -> np.ndarray:
+    return say(any_piper, ECHO_REPLY)
+
+
+def test_assistant_speech_does_not_stop_itself(echo_reply: np.ndarray, vosk_model: object) -> None:
     # Ответ ассистента в микрофоне (колонки) — его голос, без пользователя — его не прерывает.
-    stopped, heard = stop_heard(say(any_piper, ECHO_REPLY), stop_spotter(vosk_model))
+    stopped, heard = stop_heard(echo_reply, stop_spotter(vosk_model))
     assert not stopped, describe_heard(heard)
+
+
+class LiveSpeaker(FakeSpeech):
+    playback: Playback | None = None
+
+
+def test_live_ignores_its_voice_from_speakers(
+    echo_reply: np.ndarray, vosk_model: object, monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """Реальная речь Piper, имитация задержки колонок и двух отражений в комнате."""
+    speaker, stt = LiveSpeaker(), FakeSTT({})
+    loop = VoiceLoop(
+        source=ArraySource(gap(0.1)), vad=SileroVAD(), segmenter=SpeechSegmenter(),
+        spotter=None, stt=stt, handle_text=lambda *_: pytest.fail("Эхо стало командой"),
+        speech=speaker, normalizer=NORMALIZER, settings=VoiceSettings(wake_word=False),
+        stop_spotter=stop_spotter(vosk_model),
+    )
+    loop.start_live()
+    loop.handle_events()
+    audio = echo_reply.astype(np.float32) / 32768
+    playback = Playback(audio, SAMPLE_RATE, 0, ECHO_REPLY)
+    delayed = np.concatenate([gap(0.38), audio, gap(1.2)])
+    mic = 0.32 * delayed
+    for offset, level in ((107, 0.14), (579, -0.10)):
+        mic[offset:] += level * delayed[:-offset]
+    monkeypatch.setattr(echo_module, "time", SimpleNamespace(monotonic=lambda: now))
+    for i, block in enumerate(blocks(to_int16(mic))):
+        now = i * BLOCK_SIZE / SAMPLE_RATE
+        speaker.playback = playback if i * BLOCK_SIZE < len(audio) else None
+        speaker.remaining = int(speaker.playback is not None)
+        loop.feed(block)
+    assert loop.live and not speaker.stops and not stt.beams
+    if os.environ.get("GITHUB_ACTIONS"):
+        with capfd.disabled():
+            print(
+                f"\n::notice title=Live / эхо::Piper, {len(audio) / SAMPLE_RATE:.1f} с. "
+                "Задержка 380 мс и два отражения. Silero и Vosk не прервали ответ, "
+                "до распознавания команды эхо не дошло.",
+                flush=True,
+            )
 
 
 def test_spoken_live_command(reference_piper: PiperTTS, stt: WhisperSTT) -> None:
@@ -761,14 +810,65 @@ def test_spoken_live_command(reference_piper: PiperTTS, stt: WhisperSTT) -> None
     assert loop.live and not handled, handled
 
 
-def test_live_two_turns_with_barge_in(reference_piper: PiperTTS, vosk_model: object, stt: WhisperSTT) -> None:
+@pytest.fixture(scope="module")
+def time_question(reference_piper: PiperTTS) -> np.ndarray:
+    return say(reference_piper, "Который час?")
+
+
+def test_live_whisper_hears_a_question_over_the_answer(
+    echo_reply: np.ndarray, time_question: np.ndarray, vosk_model: object, stt: WhisperSTT,
+    matcher: Matcher, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
+) -> None:
+    """У микрофона звучит вопрос Ирины, из колонок ещё слышен ответ ассистента."""
+    speaker = LiveSpeaker()
+    heard: list[str] = []
+    loop = VoiceLoop(
+        source=ArraySource(gap(0.1)), vad=SileroVAD(), segmenter=SpeechSegmenter(),
+        spotter=None, stt=stt, handle_text=lambda text, _: heard.append(text),
+        speech=speaker, normalizer=NORMALIZER, settings=VoiceSettings(wake_word=False),
+        stop_spotter=stop_spotter(vosk_model),
+    )
+    loop.start_live()
+    loop.handle_events()
+    playback = Playback(echo_reply.astype(np.float32) / 32768, SAMPLE_RATE, 0, ECHO_REPLY)
+    start, delay = SAMPLE_RATE, 4 * BLOCK_SIZE
+    mic = np.concatenate([gap(1), time_question, gap(1.2)]).astype(np.float32)
+    far = np.pad(echo_reply, (delay, len(mic)))
+    end = delay + len(echo_reply)
+    monkeypatch.setattr(echo_module, "time", SimpleNamespace(monotonic=lambda: now))
+    for i, block in enumerate(blocks(mic)):
+        pos = i * BLOCK_SIZE
+        now = pos / SAMPLE_RATE
+        speaker.playback = playback if not speaker.stops and pos < len(echo_reply) else None
+        speaker.remaining = int(speaker.playback is not None)
+        if pos < end:
+            block = block + 0.14 * far[pos : pos + BLOCK_SIZE]
+        loop.feed(np.clip(block, -32768, 32767).astype(np.int16))
+        if speaker.stops:
+            assert pos >= start
+            end = min(end, pos + BLOCK_SIZE + delay)  # в колонках остался звук из буфера
+    assert loop.live and speaker.stops == 1 and len(heard) == 1, heard
+    result = matcher.match(heard[0], NO_WINDOW)
+    assert result.matched and result.matches[0].command.id == "time", heard
+    if os.environ.get("GITHUB_ACTIONS"):
+        with capfd.disabled():
+            print(
+                "\n::notice title=Live / перебивание::Ответ прерван один раз. "
+                "Whisper распознал команду «Который час?» поверх голоса из колонок.",
+                flush=True,
+            )
+
+
+def test_live_two_turns_with_barge_in(
+    reference_piper: PiperTTS, time_question: np.ndarray, vosk_model: object, stt: WhisperSTT,
+) -> None:
     """Две настоящие фразы без имени. Вторая начинается, пока ещё звучит первый ответ."""
     audio = np.concatenate(
         [
             gap(0.7),
             say(reference_piper, "Сделай громче."),
             gap(1.0),
-            say(reference_piper, "Который час?"),
+            time_question,
             gap(1.0),
         ]
     )
