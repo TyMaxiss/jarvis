@@ -14,7 +14,7 @@ from assistant.audio.capture import BLOCK_SIZE, SAMPLE_RATE
 # Звук ещё доходит до микрофона, когда проигрыватель уже перешёл к следующей фразе.
 _TAIL_SECONDS = 0.8
 _WINDOW = np.hanning(BLOCK_SIZE).astype(np.float32)
-_DECAY = np.array([0.6**3, 0.6**2, 0.6, 1], dtype=np.float32)[:, None]
+_DECAY = np.power(0.6, np.arange(6, -1, -1) / 2).astype(np.float32)[:, None]
 # Маленькие динамики и шумоподавление микрофона сильнее ослабляют низкие частоты.
 _HIGHPASS = np.minimum(np.fft.rfftfreq(BLOCK_SIZE, 1 / SAMPLE_RATE) / 1000, 1).astype(np.float32)
 
@@ -111,9 +111,13 @@ class _Reference:
         """Доля сигнала на частотах, которых почти нет в озвучке."""
         # В комнате и при автоусилении амплитуда и фаза меняются сильнее, чем спектр.
         # Для отражений сохраняем затухающие частоты последних десятков миллисекунд.
-        count = min(len(_DECAY), position // BLOCK_SIZE + 1)
+        # Окно Ханна затухает по краям. Перекрываем соседние окна наполовину,
+        # иначе короткий звук на стыке и его отражение выглядят как два голоса.
+        hop = BLOCK_SIZE // 2
+        count = min(len(_DECAY), position // hop + 1)
         end = position + BLOCK_SIZE
-        frames = self._reference[end - count * BLOCK_SIZE : end].reshape(count, BLOCK_SIZE)
+        recent = self._reference[position - (count - 1) * hop : end]
+        frames = np.lib.stride_tricks.sliding_window_view(recent, BLOCK_SIZE)[::hop]
         spectra = np.abs(np.fft.rfft(frames * _WINDOW))
         spectrum = (spectra * _DECAY[-count:]).max(axis=0)
         sound = np.abs(np.fft.rfft(mic * _WINDOW))

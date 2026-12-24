@@ -87,6 +87,18 @@ def test_speaker_delay_across_a_sentence_boundary(
     np.testing.assert_array_equal(guard.filter(near, None), near)
 
 
+def test_reflection_of_a_burst_on_the_block_boundary_is_not_another_voice() -> None:
+    rng = np.random.default_rng(42)
+    size = BLOCK_SIZE
+    source = np.zeros(3 * size, dtype=np.float32)
+    source[size - 4 : size + 4] = rng.standard_normal(8)
+    source += np.convolve(rng.standard_normal(3 * size), np.ones(20) / 60, mode="same")
+    # Через 16 мс тот же всплеск слышен в середине следующего блока.
+    mic = source[size : 2 * size] + 0.75 * source[size // 2 : size // 2 + size]
+    reference = echo_module._Reference(Playback(source, SAMPLE_RATE, 0, "Ответ"))
+    assert reference._novelty(mic, 2 * size) < 0.2  # с учётом начального блока тишины
+
+
 def test_reflections_do_not_cancel_running_live_task(monkeypatch: pytest.MonkeyPatch) -> None:
     # Несколько отражённых копий с разными задержками. Самая громкая периодически
     # заглушает прямой звук, но в микрофоне нет второго голоса.
