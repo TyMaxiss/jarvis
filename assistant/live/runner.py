@@ -332,6 +332,24 @@ class _Bound:
             return False
         return True
 
+    def _control_changed(self) -> bool:
+        """Смена фокуса или состояния этой цели уже доказывает изменение дерева."""
+        desktop = self.frame.desktop
+        if not self.before or not self.target or not isinstance(desktop, WindowsDesktop):
+            return False
+        if self.step.kind != "click" or self.target.kind not in {
+            "CheckBox", "RadioButton", "TabItem", "TreeItem", "ListItem", "Edit", "ComboBox",
+        }:
+            return False
+        before = locate(self.before.elements, self.target)
+        current = desktop.live_state(self.frame.window.hwnd, before)
+        if current and (
+            current.focused != before.focused or (current.state and current.state != before.state)
+        ):
+            self.frame.current_window()
+            return True
+        return False
+
     def perform(self, **args: Any) -> str:
         if self.step.kind == "click" and self.target:
             self._press(self.target)
@@ -382,7 +400,7 @@ class _Bound:
                 desktop.click(*point, "left", step.kind == "double_click")
         return step.title
 
-    def verify(self, *, new_control: bool = False) -> bool:
+    def verify(self, *, new_control: bool = False, last: bool = False) -> bool:
         """Проверяем именно переход. Уже видимое до клика слово не доказывает результат."""
         assert self.before is not None
         expect = self.step.expect
@@ -391,6 +409,8 @@ class _Bound:
         count = self.before.count(expect.text) if expect.kind == "tree_text" else 0
         deadline = time.monotonic() + _CHECK_SECONDS
         original = self.frame.region(self.step, original=True) if expect.kind == "region_change" else None
+        # В конце плана всё равно нужен весь кадр для следующего запроса модели.
+        probe = expect.kind == "screen_change" and not last
         # Для быстрой перерисовки начинаем с короткой проверки. Медленные окна
         # опрашиваем реже, оставляя тот же общий лимит и возможность остановки.
         interval = 0.025
@@ -407,6 +427,10 @@ class _Bound:
                 if self._state_changed(revision):
                     return True
             else:
+                if probe:
+                    if self._control_changed():
+                        return True
+                    probe = False  # дальше проверяем обычные изменения во всём окне
                 after = self.frame.current()
                 self.after = CheckedTree(after, revision)
                 if expect.kind == "tree_text":
@@ -622,7 +646,7 @@ def run_plan(
         check_start = time.monotonic()
         waited = task.waited
         try:
-            if not binding.verify(new_control=new_control):
+            if not binding.verify(new_control=new_control, last=i == len(bindings)):
                 raise ActionError("Нет ожидаемого изменения")
         except ActionError as exc:
             task.issue("Результат не подтверждён. Проверяю экран…", uncertain=binding.retry_keys)

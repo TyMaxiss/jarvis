@@ -564,3 +564,36 @@ def test_replaced_native_control_cannot_be_used_by_old_number() -> None:
     before = replace(FIRST, native_hwnd=100)
     with pytest.raises(ActionError):
         locate([replace(before, native_hwnd=200)], before)
+
+
+@pytest.mark.parametrize("case", ["state", "focus", "unknown", "moved", "same", "last"])
+def test_local_change_proof_or_complete_fallback(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from assistant.actions.screen import WindowsDesktop
+    from assistant.live.desktop import Frame, Tree
+    from assistant.live.plan import Step
+    from assistant.live.runner import _Bound
+
+    w = adaptive()
+    desktop = WindowsDesktop()
+    before, after = Tree(NOTEPAD, [FIRST]), Tree(NOTEPAD, [FIRST, RESULT])
+    frame = Frame(desktop, before, before.elements, None, None, None)
+    control = {
+        "state": replace(FIRST, state="вкл"),
+        "focus": replace(FIRST, focused=True),
+        "unknown": replace(FIRST, state=""),
+        "moved": None,
+    }.get(case, FIRST)
+    read, probe = Mock(return_value=after), Mock(return_value=control)
+    monkeypatch.setattr(Frame, "current", read)
+    monkeypatch.setattr(Frame, "current_window", Mock(return_value=NOTEPAD))
+    monkeypatch.setattr(desktop, "live_state", probe)
+    action = Step.model_validate({**step(1, FIRST.name), "expect": {"kind": "screen_change"}})
+    bound = _Bound(frame, action, FIRST, w.task, lambda: 1.0, True, before=before)
+    assert bound.verify(last=case == "last")
+    assert probe.call_count == int(case != "last")
+    if case in ("state", "focus"):
+        assert not read.called and bound.after is None
+    else:
+        assert read.call_count == 1 and bound.after and bound.after.tree is after
