@@ -14,7 +14,7 @@ OPENAI = {
     "gpt-6.3-astra": _RESPONSES,
     "gpt-6.2-astra": _RESPONSES,
     "gpt-6.2-sol": _RESPONSES,
-    "gpt-6.1-terra": _RESPONSES,
+    "gpt-6.1-terra": ("auto", *_CHAT),
     "gpt-6.1-sol": _RESPONSES,
     "gpt-6-astra": _RESPONSES,
     "gpt-6-sol": _CHAT,
@@ -25,6 +25,8 @@ ANTHROPIC = dict.fromkeys(("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku
 OPTIONS = {"openai": OPENAI, "anthropic": ANTHROPIC}
 
 
-def requires_responses(model: str) -> bool:
-    """Модели OpenAI, которые вызывают инструменты через Responses при любом уровне."""
+def requires_responses(model: str, effort: Effort | None = None) -> bool:
+    """Terra допускает Chat Completions при явном выборе none в настройках модели."""
+    if model == "gpt-6.1-terra" and effort == "none":
+        return False
     return model.startswith(("gpt-6-astra", "gpt-6."))

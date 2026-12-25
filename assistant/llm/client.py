@@ -373,7 +373,7 @@ class LlmClient:
         chatgpt = self.profile_name == "openai" or uses_completion_tokens(self.profile)
         effort = self.profile.effort_for(model) if chatgpt else self.profile.effort
         if chatgpt and (
-            reasoning.requires_responses(model)
+            reasoning.requires_responses(model, effort)
             or (model in reasoning.OPENAI and effort not in (None, "none"))
         ):
             from assistant.llm.responses import read_response, response_params

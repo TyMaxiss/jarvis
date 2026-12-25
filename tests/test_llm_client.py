@@ -227,6 +227,20 @@ def test_openai_compatible_service_keeps_chat_completions_for_same_model_name(mo
     assert fake.requests[0]["extra_body"] == {"reasoning_effort": "none"}
 
 
+def test_terra_explicit_none_calls_tools_via_chat_completions(monkeypatch: pytest.MonkeyPatch) -> None:
+    from assistant.live.plan import plan_tool
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-openai-key-123456")
+    model = "gpt-6.1-terra"
+    profile = {"model": model, "effort_by_model": {model: "none"}}
+    client, fake = make([text_reply("Да.")], profile="openai", profiles={"openai": profile})
+    client.complete([{"role": "user", "content": "привет"}], tools=[plan_tool()])
+    (request,) = fake.requests
+    assert request["model"] == model and request["reasoning_effort"] == "none"
+    assert request["tools"][0]["function"]["name"] == "run_plan"
+    assert not {"reasoning", "temperature", "max_tokens", "service_tier"} & request.keys()
+
+
 def test_chatgpt_can_return_to_no_reasoning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-openai-key-123456")
     overrides = {"gpt-6.1-terra": "high", "gpt-6-luna": "none"}

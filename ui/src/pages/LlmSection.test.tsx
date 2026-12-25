@@ -104,7 +104,7 @@ describe('Уровень рассуждений', () => {
     expect(effort().value).toBe('none')
     change('Модель', 'gpt-6.1-terra')
     expect(effort().value).toBe('low')
-    expect(Array.from(effort().options, (option) => option.value)).toEqual(['auto', 'low', 'medium', 'high', 'xhigh', 'max'])
+    expect(Array.from(effort().options, (option) => option.value)).toEqual(['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max'])
     change('Уровень рассуждений', 'max')
     change('Модель', 'gpt-6.3-astra')
     expect(effort().value).toBe('auto')

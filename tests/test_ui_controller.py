@@ -467,6 +467,8 @@ def test_effort_change_applies_without_restart_and_is_saved_per_model(world: Sim
     assert openai["efforts"][terra["model"]]["value"] == "high"
     assert openai["efforts"][astra["model"]]["value"] == "max"
     assert openai["efforts"]["gpt-6-luna"]["value"] == "none"
+    assert restarted.llm_save({**terra, "effort": "none"})["ok"]
+    assert world.pipeline.agent.settings.active.effort_for(terra["model"]) == "none"
     assert restarted.llm_save({**terra, "effort": "auto"})["ok"]
     profile = world.settings.load().llm.active
     assert profile.effort_for(terra["model"]) is None and profile.effort_for(astra["model"]) == "max"
@@ -476,7 +478,7 @@ def test_effort_change_applies_without_restart_and_is_saved_per_model(world: Sim
 @pytest.mark.parametrize(
     ("name", "model", "effort"),
     [
-        ("openai", "gpt-6.1-terra", "none"),
+        ("openai", "gpt-6.1-sol", "none"),
         ("openai", "gpt-6.1-terra", None),
         ("openai", "gpt-6.1-terra", ["low"]),
         ("openai", "gpt-5.4-mini", "max"),

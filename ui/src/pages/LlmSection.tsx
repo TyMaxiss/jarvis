@@ -375,7 +375,9 @@ export function LlmSection({
             <div className="min-w-52 flex-1">
               <label htmlFor="reasoning-effort" className="text-[13.5px]">Уровень рассуждений</label>
               <p id="reasoning-hint" className="mt-0.5 text-[12.5px] leading-snug text-muted">
-                Для Live попробуйте low. На более высоких уровнях ответ может занять больше времени и стоить дороже.
+                {model === 'gpt-6.1-terra'
+                  ? 'Для Live по умолчанию выбран low. Для простых действий попробуйте «Без рассуждений». На сложных задачах точность может снизиться.'
+                  : 'Для Live попробуйте low. На более высоких уровнях ответ может занять больше времени и стоить дороже.'}
               </p>
             </div>
             <select

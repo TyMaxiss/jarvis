@@ -191,7 +191,7 @@ def test_existing_terra_profile_gets_low_without_rewriting_config(tmp_path: Path
     choices = view["openai"]["efforts"]
     assert choices["gpt-6.1-terra"] == {
         "value": "low",
-        "choices": ["auto", "low", "medium", "high", "xhigh", "max"],
+        "choices": ["auto", "none", "low", "medium", "high", "xhigh", "max"],
     }
     assert choices["gpt-6.2-sol"]["value"] == "auto"
     assert "max" not in choices["gpt-5.5"]["choices"]

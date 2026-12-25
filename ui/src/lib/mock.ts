@@ -73,6 +73,7 @@ const profileDefaults: LlmProfileInfo[] = [
     efforts: Object.fromEntries(chatModels.map((model) => {
       const first = model.startsWith('gpt-6.') || model === 'gpt-6-astra' ? 'auto' : 'none'
       const choices = [first, ...(model.startsWith('gpt-5') ? levels.slice(0, -1) : levels)]
+      if (model === 'gpt-6.1-terra') choices.splice(1, 0, 'none')
       return [model, { value: model === 'gpt-6.1-terra' ? 'low' : first, choices }]
     })),
     base_url: 'https://api.openai.com/v1',
