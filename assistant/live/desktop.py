@@ -50,6 +50,28 @@ def _informative(element: Element) -> bool:
     return element.kind == "Text" and bool(element.name.strip())
 
 
+def _visible(elements: list[Element]) -> list[Element]:
+    """Внутри кнопки WPF тот же текст иногда имеет свой номер. Оставляем номер кнопки."""
+    buttons: dict[str, list[Element]] = {}
+    for item in elements:
+        if item.kind in INTERACTIVE and item.name and not item.password and not item.rect.empty:
+            buttons.setdefault(item.name, []).append(item)
+    visible = []
+    for item in elements:
+        if not (worth_listing(item) or item.focused):
+            continue
+        if item.kind == "Text" and not item.focused and not item.password:
+            box = item.rect
+            if any(
+                parent.rect.left <= box.left and parent.rect.top <= box.top
+                and parent.rect.right >= box.right and parent.rect.bottom >= box.bottom
+                for parent in buttons.get(item.name, ())
+            ):
+                continue
+        visible.append(item)
+    return visible
+
+
 def _identity(window: winapi.WindowInfo) -> tuple[int, int, str]:
     return window.hwnd, window.pid, window.class_name
 
@@ -179,7 +201,7 @@ class Frame:
             # Можно объяснить картинку. До успешного чтения UIA ввод запрещён.
             elements = []
             controls_ok = False
-        visible = [e for e in elements if worth_listing(e) or e.focused]
+        visible = _visible(elements)
         need_image = vision and (image_requested or not prefer_tree or not any(map(_informative, visible)))
         if query:
             needle = query.casefold()

@@ -116,7 +116,12 @@ def test_two_series_in_external_wpf_window(
         for index in (1, 2):
             frame = Frame.read(screen, vision=False)
             assert frame.window.pid == app.pid and frame.window.hwnd == hwnd
-            ids = {item.name: n for n, item in enumerate(frame.visible, 1)}
+            ids = {item.name: n for n, item in enumerate(frame.visible, 1) if item.kind == "Button"}
+            if not counts and os.environ.get("GITHUB_ACTIONS"):
+                target = frame.visible[ids[labels[0]] - 1]
+                roles = [e.kind for e in frame.seen.elements if e.name == target.name]
+                with capfd.disabled():
+                    print(f"\n::notice title=Live / WPF::По одной подписи UIA возвращает {roles}.")
             steps = [step(ids[label], label) for label in labels]
             payload = json.dumps({"app": frame.window.process, "steps": steps})
             task = LiveTask(Mode.ACT, "wpf", threading.Event(), print, lambda: None, input_tick=lambda: None)

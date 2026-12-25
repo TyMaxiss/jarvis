@@ -909,27 +909,67 @@ class TestScreen:
         assert while_pumping(lambda: desktop.live_state(form.hwnd, target), events=True) is None
         assert not form.clicked
 
-    def test_comparing_label_queries_on_busy_window(
-        self, form: Form, capfd: pytest.CaptureFixture[str],
+    def test_live_continues_when_invoke_blocks_on_modal_dialog(
+        self, form: Form, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
     ) -> None:
-        from assistant.actions.screen import TREE_SCOPE_DESCENDANTS, UIA_NAME, _Uia
-
-        def profile(uia: _Uia) -> list[int]:
-            values = []
-            for scope in (TREE_SCOPE_DESCENDANTS, 2):
-                start = time.perf_counter()
-                api = uia.automation
-                root = api.ElementFromHandle(form.hwnd)
-                condition = api.CreatePropertyCondition(UIA_NAME, "Запомнить меня")
-                found = root.FindAllBuildCache(scope, condition, uia._cache(True, False))
-                assert found.Length == 1
-                values.append(round((time.perf_counter() - start) * 1000))
-            return values
+        from assistant.actions.screen import _modal_active, _Uia
+        from assistant.live.desktop import Frame, locate
 
         desktop = WindowsDesktop(skip_own=False)
-        timings = while_pumping(lambda: desktop._call(profile, "Время чтения истекло"))
-        with capfd.disabled():
-            print(f"\n::notice title=Live / поиск::Фильтр точного имени по дереву и детям {timings} мс")
+        frame = while_pumping(lambda: Frame.read(Screen(desktop), vision=False), events=True)
+        save = frame.seen.unique_control("Сохранить")
+        dialogs: list[Form] = []
+        release, returned = threading.Event(), threading.Event()
+        detected = threading.Event()
+        original = _Uia.press
+
+        def modal(owner: int) -> bool:
+            if not _modal_active(owner):
+                return False
+            detected.set()
+            return True
+
+        def open_dialog(control: int) -> None:
+            if control == Form.SAVE:
+                user32.EnableWindow(form.hwnd, False)
+                dialogs.append(Form(owner=form.hwnd))
+
+        def blocked(uia: _Uia, *args: Any, **kwargs: Any) -> str:
+            try:
+                result = original(uia, *args, **kwargs)
+                # Некоторые провайдеры возвращаются асинхронно. Имитируем синхронный
+                # возврат после закрытия диалога и в этом случае.
+                release.wait(6)
+                return result
+            finally:
+                returned.set()
+
+        form.on_click = open_dialog
+        monkeypatch.setattr(_Uia, "press", blocked)
+        monkeypatch.setattr("assistant.actions.screen._modal_active", modal)
+        try:
+            started = time.perf_counter()
+            while_pumping(
+                lambda: desktop.press(
+                    form.hwnd, lambda items: locate(items, save), target=save, guard=frame.guard,
+                ),
+                events=True,
+            )
+            elapsed = time.perf_counter() - started
+            assert len(dialogs) == 1 and _modal_active(form.hwnd) and not returned.is_set()
+            assert form.clicked == [Form.SAVE] and not dialogs[0].clicked
+            with pytest.raises(ActionError):
+                frame.guard()
+            with capfd.disabled():
+                print(f"\n::notice title=Live / диалог::До перехода к диалогу {elapsed * 1000:.0f} мс.")
+            assert detected.is_set()
+        finally:
+            for dialog in dialogs:
+                dialog.close()
+            user32.EnableWindow(form.hwnd, True)
+            release.set()
+            pump(0.1, events=True)
+        assert returned.wait(1)
 
     def test_live_recovers_before_pressing_native_button(
         self, form: Form, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],

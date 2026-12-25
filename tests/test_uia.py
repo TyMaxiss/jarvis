@@ -261,3 +261,46 @@ def test_focused_field_needs_the_active_process_and_password_check(
         assert uia.focus(42) is None
     query.assert_called_once()
     uia.automation.ElementFromHandle.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["modal", "enabled", "hidden", "other", "unrelated", "no_focus", "gone"])
+def test_only_a_foreground_modal_of_the_blocked_window_can_release_invoke(
+    case: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = Mock()
+    api.GetForegroundWindow.return_value = 0 if case == "no_focus" else 8
+    api.IsWindowEnabled.side_effect = lambda hwnd: hwnd == 8 or case == "enabled"
+    api.IsWindowVisible.return_value = case != "hidden"
+    api.GetWindow.return_value = 9 if case == "unrelated" else 7
+    monkeypatch.setattr(screen.winapi, "api", lambda: api)
+    ids = {7: 0 if case == "gone" else 123, 8: 456 if case == "other" else 123}
+    monkeypatch.setattr(screen.winapi, "window_pid", ids.get)
+    assert screen._modal_active(7) == (case == "modal")
+
+
+@pytest.mark.parametrize("child", ["text", "image", "another_button", "password", "link", "wrong_parent"])
+def test_probe_can_climb_from_the_caption_but_not_another_control(
+    child: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uia = provider()
+    uia.module = Mock()
+    monkeypatch.setattr(screen, "_check_point", lambda *_: 42)
+    target = uia._element(Control(), False, True, with_state=True)
+    label = Control()
+    label.CachedControlType = {"another_button": 50000, "image": 50006, "link": 50005}.get(child, 50020)
+    label.CachedIsPassword = child == "password"
+    label.CachedAutomationId = "inner"
+    label.CachedBoundingRectangle = Rect(25, 14, 85, 26)
+    uia.automation.ElementFromPointBuildCache.return_value = label
+    parent = Control()
+    if child == "wrong_parent":
+        parent.CachedName = "Удалить"
+    climb = uia.automation.ControlViewWalker.GetParentElementBuildCache
+    climb.return_value = parent
+    if child in ("text", "image"):
+        assert uia.probe(42, target) == (target, parent)
+        climb.assert_called_once()
+    else:
+        assert uia.probe(42, target) is None
+        if child != "wrong_parent":
+            climb.assert_not_called()

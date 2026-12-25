@@ -622,12 +622,14 @@ class WindowsDesktop:
             return element, uia.press(native, element, hwnd, pressing, check, guarded=guard is not None)
 
         try:
-            return self._call(work, "Окно не ответило вовремя", started=pressing)
+            return self._call(
+                work, "Окно не ответило вовремя", started=pressing, modal_owner=hwnd if guard else 0,
+            )
         except _Late:
             expired.set()
             # Кнопка открыла модальное окно: метод нажатия вернётся, только когда его закроют.
             if pressing.is_set() and chosen:
-                log.info("Нажатие %s ещё не вернулось — считаю, что оно выполнено", chosen[0])
+                log.info("Вызов нажатия ещё не вернулся. Проверяем результат без повторного ввода.")
                 return chosen[0], "invoke"
             raise
 
@@ -674,6 +676,7 @@ class WindowsDesktop:
         late: str,
         with_uia: bool = True,
         started: threading.Event | None = None,
+        modal_owner: int = 0,
     ) -> T:
         """Выполняет work в своём потоке (COM, DPI per-monitor) и ждёт не дольше таймаута.
 
@@ -716,9 +719,14 @@ class WindowsDesktop:
         deadline = time.monotonic() + self._timeout
         waiting_for_press = started
         while thread.is_alive() and time.monotonic() < deadline:
-            if waiting_for_press is not None and waiting_for_press.is_set():
-                deadline = min(deadline, time.monotonic() + _PRESS_GRACE)
-                waiting_for_press = None
+            if started is not None and started.is_set():
+                if waiting_for_press is not None:
+                    deadline = min(deadline, time.monotonic() + _PRESS_GRACE)
+                    waiting_for_press = None
+                if modal_owner and _modal_active(modal_owner):
+                    # Синхронный Invoke может вернуться только после закрытия диалога.
+                    # Остаток плана не пройдёт проверку окна, агент получит свежий кадр.
+                    break
             thread.join(0.05)
         if not outcome:
             raise _Late(late)
@@ -730,6 +738,19 @@ class WindowsDesktop:
 
 class _Late(ActionError):
     """Окно не ответило за отведённое время."""
+
+
+def _modal_active(owner: int) -> bool:
+    """Заблокированное окно и его собственный активный диалог в том же процессе."""
+    user = winapi.api()
+    if user.IsWindowEnabled(owner):
+        return False
+    current = user.GetForegroundWindow()
+    return bool(
+        current and current != owner and user.IsWindowVisible(current) and user.IsWindowEnabled(current)
+        and user.GetWindow(current, winapi.GW_OWNER) == owner
+        and winapi.window_pid(current) == winapi.window_pid(owner) != 0
+    )
 
 
 class _Uia:
@@ -884,18 +905,26 @@ class _Uia:
             else:
                 point = self.module.tagPOINT(x, y)
                 item = self.automation.ElementFromPointBuildCache(point, cache)
-            if not item or item.CachedIsOffscreen != 0:
-                return None
-            actual = self._element(item, False, True, with_state=True)
-            # Положение, тип, полная подпись, доступность и AutomationId должны совпасть.
-            # Смена фокуса после предыдущего клика допустима, смена состояния — лишь при проверке.
-            if target.native_hwnd and target.native_hwnd != actual.native_hwnd:
-                return None
-            expected = replace(
-                target, focused=actual.focused, state=actual.state if state_change else target.state,
-            )
-            if actual == expected:
-                return actual, item
+            for depth in range(4):
+                if not item or item.CachedIsOffscreen != 0:
+                    return None
+                actual = self._element(item, False, True, with_state=True)
+                if actual.password:
+                    return None
+                if actual.kind == target.kind:
+                    # Фокус меняется после каждого клика. Состояние может меняться лишь при проверке.
+                    if target.native_hwnd and target.native_hwnd != actual.native_hwnd:
+                        return None
+                    expected = replace(
+                        target, focused=actual.focused, state=actual.state if state_change else target.state,
+                    )
+                    return (actual, item) if actual == expected else None
+                # В WPF и веб-интерфейсах точка может попасть в подпись или значок кнопки.
+                # Не перескакиваем через самостоятельный элемент управления или границу окна.
+                if depth == 3 or actual.kind not in {"Text", "Image", "Custom", "Group", "Pane"}:
+                    return None
+                walker = self.automation.ControlViewWalker
+                item = walker.GetParentElementBuildCache(item, cache)
         except self._read_errors as exc:
             log.debug("UI Automation, проверка цели (%s)", type(exc).__name__)
         return None

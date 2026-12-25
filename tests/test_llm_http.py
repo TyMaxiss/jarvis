@@ -97,6 +97,28 @@ def provider() -> Iterator[Provider]:
     server.server.shutdown()
 
 
+def test_terra_without_reasoning_sends_and_executes_one_live_plan(provider: Provider) -> None:
+    from assistant.actions.screen import Screen
+    from assistant.llm.client import LlmClient
+    from tests.test_live_plan import FIRST, SECOND, TWO, World
+    from tests.test_responses import chatgpt
+
+    world = World()
+    model = "gpt-6.1-terra"
+    settings = chatgpt(model, base_url=provider.url, effort_by_model={model: "none"})
+    provider.tool, provider.arguments = "run_plan", TWO
+    world.agent = Agent(
+        settings, world.executor, world.speaker, screen=Screen(world.desktop),
+        client_factory=lambda: LlmClient(settings, api_key="sk-test"),
+    )
+    assert world.run().ok and world.desktop.pressed == [FIRST, SECOND]
+    (request,) = provider.requests
+    assert request["model"] == model and request["reasoning_effort"] == "none"
+    assert "messages" in request and "input" not in request
+    assert "run_plan" in [tool["function"]["name"] for tool in request["tools"]]
+    assert world.speaker.said == [TWO["summary"]]
+
+
 @pytest.mark.parametrize("live", [False, True])
 def test_agent_over_http(
     provider: Provider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live: bool

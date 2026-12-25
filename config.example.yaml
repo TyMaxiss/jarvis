@@ -147,7 +147,8 @@ llm:
       vision: true
       effort: none                         # без рассуждений в Chat Completions, в Responses — авто, для Terra — low
       # Уровень из настроек конкретной модели важнее общего effort. Пример для ручной настройки
-      # effort_by_model: {gpt-6.1-terra: medium, gpt-6.3-astra: auto}
+      # Для Terra явно заданный здесь none отключает рассуждения и включает Chat Completions.
+      # effort_by_model: {gpt-6.1-terra: none, gpt-6.3-astra: auto}
     anthropic:
       title: Claude
       provider: anthropic                  # через официальный SDK anthropic

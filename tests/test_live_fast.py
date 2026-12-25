@@ -507,3 +507,19 @@ def test_immediate_recheck_of_new_button_requires_stable_id_and_no_pause(why: st
         assert w.task.control("pause") and w.task.control("resume")
     bound.revision = w.task.revision
     assert bound._probe_target(control) == (control if why == "next" else None)
+
+
+def test_wpf_caption_has_one_button_number_but_window_checks_keep_the_full_tree() -> None:
+    from assistant.actions.screen import Screen
+    from assistant.live.desktop import Frame
+
+    w = adaptive()
+    button = element("Button", "Вперёд", 50, 60, width=120, height=50)
+    child = element("Text", button.name, 60, 70)
+    unrelated = element("Text", button.name, 60, 200)
+    neighbour = element("Button", button.name, 200, 60)
+    extra = replace(child, name="Дальше")
+    w.desktop.elements = [button, child, unrelated, neighbour, extra]
+    frame = Frame.read(Screen(w.desktop), vision=False)
+    assert frame.visible == [button, unrelated, neighbour, extra]
+    assert frame.seen.elements == w.desktop.elements
