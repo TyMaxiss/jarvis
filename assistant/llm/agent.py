@@ -366,6 +366,11 @@ class Agent:
                 break
             result.requests += 1
             result.llm_ms += reply.total_ms
+            if live_screen:
+                log.info(
+                    "Запрос Live %d, модель %.0f мс, планов %d", result.requests, reply.total_ms,
+                    sum(call.name == "run_plan" for call in reply.tool_calls),
+                )
             streamer.flush()
             if not proceed() or self._settings is not settings:
                 result.status = AgentStatus.CANCELLED

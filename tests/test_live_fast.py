@@ -423,5 +423,7 @@ def test_delay_log_separates_local_checks_from_the_model_and_omits_window_text(
         assert w.run().ok
     assert "Проверка Live: шаг 1, ожидание результата 500 мс" in caplog.text
     assert "Проверка Live: шаг 2" not in caplog.text
+    assert "Запрос Live 1, модель" in caplog.text and "планов 1" in caplog.text
+    assert "План Live, шагов 2, первый шаг 1" in caplog.text
     assert "снимков для модели 0" in caplog.text
     assert "Личный текст" not in caplog.text

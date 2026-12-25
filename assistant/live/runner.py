@@ -460,6 +460,7 @@ def run_plan(
         if executor.policy.evaluate(item.action, item.args).verdict == Verdict.FORBID:
             return Outcome(StepStatus.FORBIDDEN, f"Действие {item.action.name} запрещено настройками")
     start = task.present([step.title for step in plan.steps])
+    log.info("План Live, шагов %d, первый шаг %d", len(bindings), start + 1)
     for i, (binding, planned) in enumerate(zip(bindings, prepared, strict=True), 1):
         if not task.checkpoint():
             return Outcome(StepStatus.CANCELLED, "Задача остановлена")
