@@ -228,6 +228,53 @@ def test_known_app_exact_click_and_explicit_browser_search_stay_local(matcher: A
     assert not w.fake.requests and not w.desktop.frames
 
 
+@pytest.mark.parametrize("change", ["none", "window", "label"])
+def test_exact_spoken_click_sequence_is_bound_to_one_window(matcher: Any, change: str) -> None:
+    from assistant.actions.screen import Screen
+    from assistant.pipeline import Pipeline
+
+    w = World(vision=True)
+    pipe = Pipeline(matcher, w.executor, w.speaker, w.desktop.target_window, w.agent, Screen(w.desktop))
+
+    def intervene() -> None:
+        if change == "window":
+            w.desktop.window = replace(NOTEPAD, hwnd=1001)
+        elif change == "label":
+            w.desktop.elements[1] = replace(SECOND, name="Отправить")
+
+    w.desktop.after = intervene
+    result = pipe.handle_text("Нажми на Сетка, затем нажми на Применить", live=True)
+    assert result.route == "local" and result.ok == (change == "none")
+    assert w.desktop.pressed == ([FIRST, SECOND] if change == "none" else [FIRST])
+    assert not w.fake.requests and not w.desktop.frames
+
+
+@pytest.mark.parametrize("why", ["missing", "ambiguous", "unsafe", "duplicate", "partial", "disabled"])
+def test_no_partial_local_series_before_planning(matcher: Any, why: str) -> None:
+    from assistant.actions.screen import Screen
+    from assistant.pipeline import Pipeline
+
+    w = World(text_reply("Уточните кнопку."))
+    pipe = Pipeline(matcher, w.executor, w.speaker, w.desktop.target_window, w.agent, Screen(w.desktop))
+    label = SECOND.name
+    if why == "missing":
+        w.desktop.elements.pop()
+    elif why == "ambiguous":
+        w.desktop.elements.append(replace(SECOND, name="ПРИМЕНИТЬ", automation_id="other"))
+    elif why == "unsafe":
+        label = "Удалить"
+        w.desktop.elements[1] = replace(SECOND, name=label)
+    elif why == "duplicate":
+        label = FIRST.name
+    elif why == "partial":
+        w.desktop.elements[1] = replace(SECOND, name="Применить изменения")
+    else:
+        w.desktop.elements[1] = replace(SECOND, enabled=False)
+    result = pipe.handle_text(f"Нажми на Сетка и нажми на {label}", live=True)
+    assert result.route == "llm" and len(w.fake.requests) == 1
+    assert not w.desktop.pressed
+
+
 def test_new_window_replaces_old_plan_without_user_prompt() -> None:
     w = World(
         tool_reply(("run_plan", TWO)),

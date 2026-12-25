@@ -163,13 +163,15 @@ class Frame:
     def read(
         cls, screen: Screen, vision: bool, *, prefer_tree: bool = False, query: str = "",
         image_requested: bool = False, text_fallback: bool = False, checked: Tree | None = None,
+        require_complete: bool = False,
     ) -> Frame:
         desktop = screen.desktop
         window = desktop.target_window()
         controls_ok = True
         try:
             elements = (
-                checked.elements if checked and checked.window == window else _read(desktop, window.hwnd)
+                checked.elements if checked and checked.window == window and not require_complete
+                else _read(desktop, window.hwnd, require_complete=require_complete)
             )
         except (ActionError, OSError):
             if not (vision and text_fallback and prefer_tree):

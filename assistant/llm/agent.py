@@ -34,7 +34,7 @@ from assistant.live.desktop import CheckedTree, Frame
 from assistant.live.observe import Refresh, ScreenReply, observe, refresh_tool, visual_request, with_screen
 from assistant.live.plan import CONTROL_TOOLS, PROMPT, plan_tool
 from assistant.live.risk import NAVIGATION_TOOLS
-from assistant.live.runner import run_plan
+from assistant.live.runner import adjacent_clicks, run_plan
 from assistant.live.task import LiveTask, Mode
 from assistant.llm import opencode
 from assistant.llm.client import ChatClient, LlmCancelled, LlmError, create_client
@@ -395,6 +395,11 @@ class Agent:
             finish: tuple[AgentStatus, str] | None = None
             refresh = False
             waited_for_view = False
+            sequence = (
+                task is not None and task.mode == Mode.ACT and frame is not None and frame.controls_ok
+                and len(reply.tool_calls) > 1 and all(c.name == "run_plan" for c in reply.tool_calls)
+                and adjacent_clicks(frame, [c.arguments for c in reply.tool_calls])
+            )
             for call in reply.tool_calls:
                 # Один запрос на ожидание можно совместить с переходом, не делая лишний снимок.
                 wait_for_view = live_screen and call.name == "refresh_screen" and not waited_for_view
@@ -426,7 +431,10 @@ class Agent:
                     if outcome.finished:
                         finish = AgentStatus.DONE, outcome.text
                     else:
-                        refresh = task.mode != Mode.PLAN
+                        # Только разные известные цели из того же ответа. После сбоя
+                        # не начинать следующий клик, даже если он сам по себе допустим.
+                        continue_clicks = sequence and outcome.status == StepStatus.DONE
+                        refresh = task.mode != Mode.PLAN and not continue_clicks
                 elif call.name in hidden or call.name in ("run_plan", "refresh_screen"):
                     # Одного исключения из схемы мало: модель всё равно может прислать вызов.
                     step = AgentStep(

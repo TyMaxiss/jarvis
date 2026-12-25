@@ -18,10 +18,11 @@ from typing import Any, Literal
 
 from assistant.actions.executor import ActionExecutor, RunResult, StepResult, StepStatus
 from assistant.actions.registry import ActionError, ArgsError, Risk, UnknownActionError
-from assistant.actions.screen import ElementNotFound, Screen
+from assistant.actions.screen import Element, ElementNotFound, Screen
 from assistant.actions.winapi import WindowInfo
 from assistant.commands.loader import Command, render_reply, substitute
-from assistant.live.runner import bind_click
+from assistant.live.desktop import Frame
+from assistant.live.runner import bind_click, button_series
 from assistant.live.task import LiveSession, LiveTask, Mode
 from assistant.llm.agent import Agent, AgentResult, AgentStatus, AgentStep
 from assistant.llm.client import preload_sdk
@@ -349,7 +350,7 @@ class Pipeline:
 
     def _live_route(
         self, match: MatchResult, text: str, task: LiveTask | None
-    ) -> Literal["local", "try_click", "agent"]:
+    ) -> Literal["local", "try_click", "try_series", "agent"]:
         """Разобрать намерение до первого действия. Сценарии пользователя оставляем локальными."""
         agent = self._agent
         if not match.matched:
@@ -378,6 +379,16 @@ class Pipeline:
         key = agent.settings.active.api_key_env
         if key and not os.environ.get(key, "").strip():
             return "local"
+        if (
+            len(candidates) > 1 and task.mode == Mode.ACT and not task.previous and not self._executor.dry_run
+            and all(
+                c.command.id == "click_element" and c.score == 100 and c.command.source == "screen.yaml"
+                and c.command.steps[0].action == "click_ui_element"
+                and c.command.steps[0].args == {"text": "{text}"} and isinstance(c.slots.get("text"), str)
+                for c in candidates
+            )
+        ):
+            return "try_series"
         for found in candidates:
             if found.command.id == "click_element":
                 # У единственной кнопки сначала ищем подпись через UI Automation.
@@ -407,9 +418,17 @@ class Pipeline:
 
         route = self._live_route(match, text, task)
         outcomes: list[CommandOutcome] = []
+        series = []
+        if route == "try_series" and self._screen:
+            series = button_series(self._screen, [m.slots["text"] for m in match.matches])
+            # После первого действия переход к модели уже не допускается.
+            route = "local" if series else "agent"
         if route != "agent":
-            for matched in match.matches:
-                outcome = self._run_command(matched, text, source, confirmer, request, task=task)
+            for index, matched in enumerate(match.matches):
+                outcome = self._run_command(
+                    matched, text, source, confirmer, request, task=task,
+                    known=series[index] if series else None,
+                )
                 if route == "try_click" and outcome.missing_element:
                     # Ни клика, ни вопроса ещё не было. После отказа или ошибки ввода повторять нельзя.
                     break
@@ -465,7 +484,7 @@ class Pipeline:
 
     def _run_command(
         self, matched: MatchedCommand, phrase: str, source: str, confirmer: Confirmer | None, request: str,
-        *, task: LiveTask | None = None,
+        *, task: LiveTask | None = None, known: tuple[Frame, Element] | None = None,
     ) -> CommandOutcome:
         """Подставляет слоты в шаги команды и выполняет их."""
         command = matched.command
@@ -479,7 +498,7 @@ class Pipeline:
                 for i, item in enumerate(planned):
                     if item.action.name == "click_ui_element":
                         planned[i], ask, prompt = bind_click(
-                            self._screen, task, item, policy=self._executor.policy,
+                            self._screen, task, item, policy=self._executor.policy, known=known,
                         )
                         if ask:
                             mandatory = True

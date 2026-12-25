@@ -18,7 +18,7 @@ from assistant.actions.registry import ActionError, ArgsError, UnknownActionErro
 from assistant.actions.screen import INTERACTIVE, Element, Rect, Screen, WindowsDesktop, choose_element
 from assistant.live.desktop import CheckedTree, Frame, Tree, changed_region, locate
 from assistant.live.highlight import highlight
-from assistant.live.plan import Expect, Plan, Step
+from assistant.live.plan import MAX_STEPS, Expect, Plan, Step
 from assistant.live.risk import power_question, risky_click_title, risky_target
 from assistant.live.task import LiveTask, Mode, RetryKey
 from assistant.safety.confirm import Confirmer
@@ -392,14 +392,47 @@ class _Bound:
         return False
 
 
+def button_series(screen: Screen, labels: list[str]) -> list[tuple[Frame, Element]]:
+    """«Нажми на А, затем нажми на Б». До первого клика должны совпасть все подписи."""
+    names = [label.strip().casefold() for label in labels]
+    if not 2 <= len(names) <= MAX_STEPS or len(set(names)) != len(names):
+        return []
+    try:
+        frame = Frame.read(screen, vision=False, require_complete=True)
+    except (ActionError, OSError):
+        return []
+    if not frame.available:
+        return []
+    series = []
+    for name in names:
+        matches = [
+            e for e in frame.seen.elements
+            if e.kind in INTERACTIVE and not e.rect.empty and e.name.strip().casefold() == name
+        ]
+        if len(matches) != 1:
+            return []
+        target = matches[0]
+        if (
+            not name or name.endswith(("…", "...")) or not target.enabled or target.password
+            or target.kind not in {"Button", "TabItem", "RadioButton", "CheckBox"} or risky_target(target)
+        ):
+            return []
+        series.append((frame, target))
+    return series
+
+
 def bind_click(
-    screen: Screen, task: LiveTask, item: PlannedStep, *, policy: SafetyPolicy | None = None
+    screen: Screen, task: LiveTask, item: PlannedStep, *, policy: SafetyPolicy | None = None,
+    known: tuple[Frame, Element] | None = None,
 ) -> tuple[PlannedStep, bool, str]:
     """Локальное «нажми на …» учитывает реальную подпись даже при неточном произношении."""
-    frame = Frame.read(screen, vision=False)
-    if not frame.available:
-        raise ActionError("Нет активного окна")
-    target = choose_element(frame.seen.elements, **item.args_dict())
+    if known:
+        frame, target = known
+    else:
+        frame = Frame.read(screen, vision=False)
+        if not frame.available:
+            raise ActionError("Нет активного окна")
+        target = choose_element(frame.seen.elements, **item.args_dict())
     if not target.enabled or target.password:
         raise ActionError("Элемент недоступен")
     label = target.name or target.kind
@@ -422,6 +455,40 @@ def bind_click(
         item, action=action, live_click_risk=binding.click_risk(), live_power_question=binding.power_prompt
     )
     return bound, bound.sensitive_in_live() or binding.mandatory(), binding.question()
+
+
+def adjacent_clicks(frame: Frame, calls: list[str]) -> bool:
+    """Модель иногда возвращает по run_plan на кнопку в одном ответе.
+
+    Разрешаем только разные, уже видимые, однозначные кнопки одного окна.
+    Каждый вызов всё равно пройдёт обычный run_plan с проверкой заголовка,
+    прав и свежей цели. После первого сбоя остальные вызовы будут отложены.
+    """
+    if not 2 <= len(calls) <= MAX_STEPS:
+        return False
+    seen: set[int] = set()
+    try:
+        for i, raw in enumerate(calls):
+            plan = Plan.model_validate_json(raw)
+            if plan.app.casefold() != frame.window.process.casefold() or len(plan.steps) != 1:
+                return False
+            step = plan.steps[0]
+            if (
+                step.kind != "click" or not step.element or step.element in seen or step.risky
+                or (i < len(calls) - 1 and (plan.done or step.expect.kind != "none"))
+            ):
+                return False
+            target = frame.target(step)
+            if (
+                not target or target.kind not in INTERACTIVE
+                or frame.seen.unique_control(step.label) is not target
+                or risky_target(target) or risky_click_title(step.title) or power_question(step.title)
+            ):
+                return False
+            seen.add(step.element)
+    except (ValidationError, ActionError):
+        return False
+    return True
 
 
 def run_plan(

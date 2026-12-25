@@ -20,6 +20,61 @@ def tools(request: dict[str, Any]) -> dict[str, Any]:
     return {t["function"]["name"]: t["function"]["parameters"] for t in request["tools"]}
 
 
+def test_two_known_clicks_in_separate_calls_from_one_reply_do_not_need_another_request() -> None:
+    w = adaptive(tool_reply(
+        ("run_plan", plan(step(1, FIRST.name))),
+        ("run_plan", plan(step(2, SECOND.name, "Готово"), done=True)),
+    ))
+    result = w.run()
+    assert result.ok and result.requests == len(w.fake.requests) == 1
+    assert [s.status for s in result.steps] == ["done", "done"]
+    assert w.task.index == 2 and w.desktop.pressed == [FIRST, SECOND]
+    assert not w.desktop.frames
+
+
+@pytest.mark.parametrize("change", ["title", "window", "removed", "renamed"])
+def test_separate_calls_recheck_each_target_and_window(change: str) -> None:
+    w = adaptive(tool_reply(
+        ("run_plan", plan(step(1, FIRST.name))),
+        ("run_plan", plan(step(2, SECOND.name))),
+    ), text_reply("Проверил."))
+
+    def changed() -> None:
+        if change == "window":
+            w.desktop.window = replace(NOTEPAD, hwnd=99)
+        if change == "title":
+            w.desktop.window = replace(NOTEPAD, title="Другое окно")
+        if change == "removed":
+            w.desktop.elements.pop()
+        if change == "renamed":
+            w.desktop.elements[1] = replace(SECOND, name="Оплатить")
+
+    w.desktop.after = changed
+    result = w.run()
+    assert result.requests == 2 and [s.status for s in result.steps] == ["done", "failed"]
+    assert w.desktop.pressed == [FIRST]
+    messages = w.fake.requests[1]["messages"]
+    assert [m["tool_call_id"] for m in messages if m["role"] == "tool"] == ["call_0", "call_1"]
+
+
+@pytest.mark.parametrize("reason", ["risk", "repeat", "needs_check", "duplicate", "other_app", "invalid"])
+def test_separate_calls_require_simple_independent_clicks(reason: str) -> None:
+    first = plan(step(1, FIRST.name, "Сетка вкл" if reason == "needs_check" else ""))
+    target = replace(SECOND, name="Отправить") if reason == "risk" else SECOND
+    second = plan(step(1, FIRST.name) if reason == "repeat" else step(2, target.name))
+    if reason == "other_app":
+        second["app"] = "other.exe"
+    if reason == "invalid":
+        second["steps"][0]["extra"] = True
+    w = adaptive(tool_reply(("run_plan", first), ("run_plan", second)), text_reply("Проверил."))
+    w.desktop.elements[1] = target
+    if reason == "duplicate":
+        w.desktop.elements.append(replace(target, automation_id="duplicate"))
+    result = w.run()
+    assert result.requests == 2 and w.desktop.pressed == [FIRST] and not w.ask.questions
+    assert len(result.steps) == 1 and "Действие не начиналось" in str(w.fake.requests[1])
+
+
 def test_default_prefers_window_controls_even_when_model_supports_images() -> None:
     w = adaptive(tool_reply(("run_plan", TWO)))
     result = w.run("Включи сетку и примени настройки")
