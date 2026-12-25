@@ -909,6 +909,28 @@ class TestScreen:
         assert while_pumping(lambda: desktop.live_state(form.hwnd, target), events=True) is None
         assert not form.clicked
 
+    def test_comparing_label_queries_on_busy_window(
+        self, form: Form, capfd: pytest.CaptureFixture[str],
+    ) -> None:
+        from assistant.actions.screen import TREE_SCOPE_DESCENDANTS, UIA_NAME, _Uia
+
+        def profile(uia: _Uia) -> list[int]:
+            values = []
+            for scope in (TREE_SCOPE_DESCENDANTS, 2):
+                start = time.perf_counter()
+                api = uia.automation
+                root = api.ElementFromHandle(form.hwnd)
+                condition = api.CreatePropertyCondition(UIA_NAME, "Запомнить меня")
+                found = root.FindAllBuildCache(scope, condition, uia._cache(True, False))
+                assert found.Length == 1
+                values.append(round((time.perf_counter() - start) * 1000))
+            return values
+
+        desktop = WindowsDesktop(skip_own=False)
+        timings = while_pumping(lambda: desktop._call(profile, "Время чтения истекло"))
+        with capfd.disabled():
+            print(f"\n::notice title=Live / поиск::Фильтр точного имени по дереву и детям {timings} мс")
+
     def test_live_recovers_before_pressing_native_button(
         self, form: Form, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
     ) -> None:

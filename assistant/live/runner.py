@@ -93,7 +93,7 @@ class _Bound:
     policy: SafetyPolicy | None = None
     before: Tree | None = None
     after: CheckedTree | None = None
-    expected_title: str | None = None
+    revealed: CheckedTree | None = None
     expected_state: str = ""
     granted: bool = False
     revision: int = 0
@@ -227,7 +227,7 @@ class _Bound:
             # Проверим цель и запомним состояние до клика в этом же обходе.
             self.guard()
             return
-        self.before = self.frame.current()
+        self.before = self._before_input()
         if (self.first or self.step.at) and self.before.window.title != self.frame.window.title:
             raise ActionError("Заголовок активного окна изменился")
         if self.step.at:
@@ -244,12 +244,31 @@ class _Bound:
             self.task.detect_intervention()
             self.guard()
 
+    def _before_input(self) -> Tree:
+        """Состояние одной цели достаточно лишь там, где не сравниваются два дерева."""
+        desktop, step = self.frame.desktop, self.step
+        if isinstance(desktop, WindowsDesktop) and step.expect.kind == "none" and not step.at:
+            current = None
+            if step.kind in ("key", "type"):
+                current = desktop.live_focus(self.frame.window.hwnd)
+            elif self.target and step.kind in ("double_click", "scroll"):
+                current = desktop.live_state(self.frame.window.hwnd, self.target)
+            if current and self.target:
+                if replace(current, focused=self.target.focused) != self.target:
+                    return self.frame.current()
+                locate(self.frame.seen.elements, self.target)
+            if current and (self.target or current.kind in _TEXT_FIELDS):
+                return self.frame.current([current])
+        return self.frame.current()
+
     def _press(self, target: Element) -> None:
         def choose(elements: list[Element]) -> Element:
             self.task.detect_intervention()
             self.guard()
             self.before = self.frame.current(elements)
-            title = self.frame.window.title if self.first else self.expected_title
+            title = self.frame.window.title if self.first else None
+            if self.revealed:
+                title = self.revealed.tree.window.title
             if title is not None and self.before.window.title != title:
                 raise ActionError("Заголовок активного окна изменился")
             if self.step.follows_text:
@@ -258,16 +277,27 @@ class _Bound:
 
         desktop = self.frame.desktop
         if isinstance(desktop, WindowsDesktop):
-            # Для нового результата поиска нужно доказать уникальность по всему окну.
-            # Для соседней известной кнопки достаточно заново проверить саму цель.
-            single = self.step.element and (self.step.expect.kind == "none" or self.expected_state)
-            if single:
-                locate(self.frame.seen.elements, target)
             desktop.press(
-                self.frame.window.hwnd, choose, guard=self.guard, target=target if single else None,
+                self.frame.window.hwnd, choose, guard=self.guard, target=self._probe_target(target),
             )
         else:
             desktop.press(self.frame.window.hwnd, choose)
+
+    def _probe_target(self, target: Element) -> Element | None:
+        if self.step.expect.kind != "none" and not self.expected_state:
+            return None  # Для сравнения всего окна нужна полная исходная картина.
+        if self.step.element:
+            return locate(self.frame.seen.elements, target)
+        # Уникальность только что появившейся кнопки доказана полным обходом на прошлом шаге.
+        # Перепроверить её по месту и идентификатору можно только при немедленном переходе.
+        # Пауза, вопрос, слабая привязка или потенциальный риск требуют нового обхода.
+        if (
+            self.revealed and self.revealed.fresh(self.revision) and self.task.mode == Mode.ACT
+            and (target.native_hwnd or target.automation_id)
+            and not self.mandatory() and not self.click_risk() and not self.power_prompt
+        ):
+            return target
+        return None
 
     def state_goal(self) -> str:
         """Для точного перехода флажка проверяем его самого, а не совпадение где-то в окне."""
@@ -541,7 +571,7 @@ def run_plan(
                     raise ActionError("Нет проверенного результата предыдущего шага")
                 if previous.before.controls_named(binding.step.label):
                     raise ActionError("Эта кнопка была видна ещё до предыдущего шага")
-                binding.expected_title = previous.after.tree.window.title
+                binding.revealed = previous.after
                 binding.target = previous.after.tree.unique_control(binding.step.label)
             except ActionError as exc:
                 task.issue("Уточняю цель на экране…", attempted=False)

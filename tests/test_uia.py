@@ -234,3 +234,30 @@ def test_probe_state_changes_only_allowed_as_proof(monkeypatch: pytest.MonkeyPat
     assert target.state == "вкл"
     assert uia.probe(42, target) is None
     assert uia.probe(42, target, state_change=True) == (replace(target, state="выкл"), current)
+
+
+@pytest.mark.parametrize("why", ["ok", "password", "gone", "pid", "stale", "offscreen"])
+def test_focused_field_needs_the_active_process_and_password_check(
+    why: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uia = provider()
+    field = Control()
+    field.CachedControlType = 50004
+    field.CachedProcessId = 123
+    field.CachedHasKeyboardFocus = why != "stale"
+    field.CachedIsPassword = why == "password"
+    field.CachedIsOffscreen = why == "offscreen"
+    query = uia.automation.GetFocusedElementBuildCache
+    query.return_value = None if why == "gone" else field
+    monkeypatch.setattr(screen.winapi, "window_pid", lambda hwnd: 99 if why == "pid" else 123)
+    monkeypatch.setattr(screen, "_check_point", lambda *_: 42)
+    if why == "password":
+        with pytest.raises(ActionError, match="пароля"):
+            uia.focus(42)
+    elif why == "ok":
+        actual = uia.focus(42)
+        assert actual and actual.kind == "Edit" and actual.focused
+    else:
+        assert uia.focus(42) is None
+    query.assert_called_once()
+    uia.automation.ElementFromHandle.assert_not_called()

@@ -455,6 +455,7 @@ CLSID_CUIAUTOMATION = "{ff48dba4-60ef-4201-aa87-54103eef594e}"
 CLSID_CUIAUTOMATION8 = "{e22ad333-b25f-460c-83d0-0581107395c9}"  # Windows 8+: с таймаутами
 TREE_SCOPE_DESCENDANTS = 4
 UIA_BOUNDING_RECTANGLE = 30001
+UIA_PROCESS_ID = 30002
 UIA_CONTROL_TYPE = 30003
 UIA_NAME = 30005
 UIA_IS_ENABLED = 30010
@@ -544,6 +545,9 @@ class WindowsDesktop:
             return pair[0] if pair else None
 
         return self._call(read, "Окно не ответило вовремя")
+
+    def live_focus(self, hwnd: int) -> Element | None:
+        return self._call(lambda uia: uia.focus(hwnd), "Не удалось проверить фокус окна вовремя")
 
     def look(self, hwnd: int) -> tuple[Rect, Image.Image, list[Element]]:
         """Монитор окна, его снимок и видимые элементы окна."""
@@ -842,6 +846,27 @@ class _Uia:
                 condition, automation.CreatePropertyCondition(UIA_IS_OFFSCREEN, False)
             )
         return root.FindAllBuildCache(TREE_SCOPE_DESCENDANTS, condition, cache)
+
+    def focus(self, hwnd: int) -> Element | None:
+        """Текущий получатель клавиш. Для другого процесса или неясной границы нужен обход."""
+        try:
+            cache = self._cache(True, False)
+            cache.AddProperty(UIA_PROCESS_ID)
+            item = self.automation.GetFocusedElementBuildCache(cache)
+            if not item or item.CachedIsOffscreen != 0 or item.CachedProcessId != winapi.window_pid(hwnd):
+                return None
+            focused = self._element(item, False, True, with_state=True)
+            if focused.password:
+                raise ActionError("Поле пароля заполняет только пользователь")
+            if not focused.focused or not focused.enabled or focused.rect.empty:
+                return None
+            if focused.native_hwnd and winapi.api().GetAncestor(focused.native_hwnd, 2) != hwnd:
+                return None
+            _check_point(hwnd, *focused.rect.center)
+            return focused
+        except self._read_errors as exc:
+            log.debug("UI Automation, проверка фокуса (%s)", type(exc).__name__)
+            return None
 
     def probe(self, hwnd: int, target: Element, *, state_change: bool = False) -> tuple[Element, Any] | None:
         """Сверяем одну цель с текущим UIA. Координаты нужны для поиска, не для ввода."""

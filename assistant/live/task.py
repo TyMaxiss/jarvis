@@ -279,9 +279,12 @@ class LiveTask:
             self.waited += time.monotonic() - before
             return self.active
 
-    def input_finished(self) -> None:
+    def input_finished(self, *, confirmed: bool = False) -> None:
         """Ввод исполнителя и ответ кнопкой на вопрос не считаются вмешательством."""
         with self._condition:
+            if confirmed:
+                # Даже мгновенный ответ мог изменить окно и состав его элементов.
+                self._revision += 1
             self._tick = self._input()
 
     def delay(self, seconds: float, *, time_left: Callable[[], float] | None = None) -> bool:

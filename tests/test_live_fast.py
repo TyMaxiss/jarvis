@@ -482,3 +482,28 @@ def test_delay_log_separates_local_checks_from_the_model_and_omits_window_text(
     assert "План Live, шагов 2, первый шаг 1" in caplog.text
     assert "снимков для модели 0" in caplog.text
     assert "Личный текст" not in caplog.text
+
+
+@pytest.mark.parametrize("why", ["next", "stale", "confirmed", "paused", "risk", "unknown", "result"])
+def test_immediate_recheck_of_new_button_requires_stable_id_and_no_pause(why: str) -> None:
+    from assistant.actions.screen import Screen
+    from assistant.live.desktop import CheckedTree, Frame, Tree
+    from assistant.live.plan import Step
+    from assistant.live.runner import _Bound
+
+    w = adaptive()
+    frame = Frame.read(Screen(w.desktop), vision=False)
+    control = replace(SECOND, automation_id="" if why == "unknown" else "apply")
+    goal = follow(control.name)
+    goal["expect"] = {"kind": "tree_text", "text": "готово"} if why == "result" else {"kind": "none"}
+    goal["risky"] = why == "risk"
+    bound = _Bound(frame, Step.model_validate(goal), control, w.task, lambda: 1.0, False)
+    tree = Tree(frame.window, [control])
+    check = CheckedTree(tree, w.task.revision)
+    bound.revealed = replace(check, at=check.at - 2) if why == "stale" else check
+    if why == "confirmed":
+        w.task.input_finished(confirmed=True)
+    if why == "paused":
+        assert w.task.control("pause") and w.task.control("resume")
+    bound.revision = w.task.revision
+    assert bound._probe_target(control) == (control if why == "next" else None)

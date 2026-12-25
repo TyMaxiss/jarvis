@@ -257,7 +257,7 @@ class ActionExecutor:
                 log.info("Пользователь не подтвердил: %s", text)
                 return False
             if live is not None:
-                live.input_finished()
+                live.input_finished(confirmed=True)
             return True
 
         result = RunResult()
