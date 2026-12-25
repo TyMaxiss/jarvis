@@ -961,7 +961,10 @@ class TestScreen:
             with pytest.raises(ActionError):
                 frame.guard()
             with capfd.disabled():
-                print(f"\n::notice title=Live / диалог::До перехода к диалогу {elapsed * 1000:.0f} мс.")
+                print(
+                    f"\n::notice title=Live / диалог::До перехода к диалогу {elapsed * 1000:.0f} мс.",
+                    flush=True,
+                )
             assert detected.is_set()
         finally:
             for dialog in dialogs:
