@@ -321,7 +321,7 @@ class _Bound:
         current = desktop.live_state(self.frame.window.hwnd, target)
         if current:
             # Сверяем окно, но не отдаём частичный результат модели как весь кадр.
-            self.frame.current([current])
+            self.frame.current_window()
             self.after = None
             return current.state == self.expected_state
         after = self.frame.current()
@@ -390,12 +390,20 @@ class _Bound:
             return True
         count = self.before.count(expect.text) if expect.kind == "tree_text" else 0
         deadline = time.monotonic() + _CHECK_SECONDS
+        original = self.frame.region(self.step, original=True) if expect.kind == "region_change" else None
         # Для быстрой перерисовки начинаем с короткой проверки. Медленные окна
         # опрашиваем реже, оставляя тот же общий лимит и возможность остановки.
         interval = 0.025
         while self.task.checkpoint() and self.time_left() > 0:
             revision = self.task.revision
-            if self.expected_state:
+            if original is not None:
+                # Проверяем пиксели, а не перечитываем все элементы на каждом кадре.
+                self.frame.current_window()
+                region = self.frame.region(self.step)
+                self.frame.current_window()
+                if changed_region(original, region):
+                    return True
+            elif self.expected_state:
                 if self._state_changed(revision):
                     return True
             else:
@@ -408,12 +416,7 @@ class _Bound:
                         and (not new_control or after.controls_named(expect.text))
                     ):
                         return True
-                elif expect.kind == "screen_change":
-                    if after.changes(self.before):
-                        return True
-                elif changed_region(
-                    self.frame.region(self.step, original=True), self.frame.region(self.step)
-                ):
+                elif expect.kind == "screen_change" and after.changes(self.before):
                     return True
             remaining = min(deadline - time.monotonic(), self.time_left())
             if remaining <= 0 or self.task.cancel.wait(min(interval, remaining)):

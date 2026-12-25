@@ -523,3 +523,44 @@ def test_wpf_caption_has_one_button_number_but_window_checks_keep_the_full_tree(
     frame = Frame.read(Screen(w.desktop), vision=False)
     assert frame.visible == [button, unrelated, neighbour, extra]
     assert frame.seen.elements == w.desktop.elements
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_region_polling_rechecks_the_window_but_not_the_tree(
+    switch: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PIL import Image
+
+    from tests.test_live_plan import coordinate_click
+
+    action = coordinate_click(expect={"kind": "region_change"})
+    w = World(tool_reply(("run_plan", plan(action))), text_reply("Дальше."), vision=True)
+    w.desktop.elements = [element("Button", "Поиск", -590, 30)]
+    screenshot = w.desktop.screenshot
+    last_reads = []
+
+    def capture(hwnd: int) -> Any:
+        box, image = screenshot(hwnd)
+        if w.desktop.clicks and len(w.fake.requests) == 1:
+            last_reads.append(w.desktop.reads)
+            if len(last_reads) == 2:
+                if switch:
+                    w.desktop.window = replace(NOTEPAD, hwnd=72)
+                return box, Image.new("RGB", image.size, "black")
+        return box, image
+
+    monkeypatch.setattr(w.desktop, "screenshot", capture)
+    result = w.run()
+    assert result.steps[0].status == ("failed" if switch else "done")
+    assert len(w.desktop.clicks) == 1 and last_reads[:2] == [2, 2]
+    assert w.desktop.reads == 3
+    assert all(str(req["messages"]).count("data:image/") == 1 for req in w.fake.requests)
+
+
+def test_replaced_native_control_cannot_be_used_by_old_number() -> None:
+    from assistant.actions.registry import ActionError
+    from assistant.live.desktop import locate
+
+    before = replace(FIRST, native_hwnd=100)
+    with pytest.raises(ActionError):
+        locate([replace(before, native_hwnd=200)], before)

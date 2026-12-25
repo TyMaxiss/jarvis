@@ -267,11 +267,16 @@ class Frame:
         except (ActionError, OSError):
             return True
 
-    def current(self, elements: list[Element] | None = None) -> Tree:
-        """Только локальный обход. Смена окна запрещает продолжать старый план."""
+    def current_window(self) -> winapi.WindowInfo:
+        """Проверка привязки шага без обхода дерева."""
         current = _recheck_window(self.desktop, self.window)
         if not self.available or _identity(current) != _identity(self.window):
             raise ActionError(_CHANGED)
+        return current
+
+    def current(self, elements: list[Element] | None = None) -> Tree:
+        """Только локальный обход. Смена окна запрещает продолжать старый план."""
+        current = self.current_window()
         if elements is None:
             elements = _read(self.desktop, current.hwnd, require_complete=True)
             if _identity(_recheck_window(self.desktop, current)) != _identity(current):
@@ -358,6 +363,7 @@ def locate(elements: list[Element], original: Element) -> Element:
         if e.kind == original.kind
         and e.name == original.name
         and e.automation_id == original.automation_id
+        and (not original.native_hwnd or original.native_hwnd == e.native_hwnd)
         and e.enabled
         and not e.password
         and e.state == original.state

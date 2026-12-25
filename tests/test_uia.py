@@ -304,3 +304,24 @@ def test_probe_can_climb_from_the_caption_but_not_another_control(
         assert uia.probe(42, target) is None
         if child != "wrong_parent":
             climb.assert_not_called()
+
+
+@pytest.mark.parametrize("pattern", [False, True])
+def test_password_flag_changed_immediately_before_input_never_reads_name_or_clicks(
+    pattern: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import PropertyMock
+
+    uia = provider()
+    uia.module = Mock()
+    native = Mock()
+    native.CurrentIsPassword = True
+    type(native).CurrentName = PropertyMock(side_effect=AssertionError("не читать секрет"))
+    if not pattern:
+        native.GetCurrentPattern.return_value = None
+    sent = threading.Event()
+    monkeypatch.setattr(screen.winapi, "wait_modifiers_released", lambda: None)
+    target = uia._element(Control(), False, True, with_state=True)
+    with pytest.raises(ActionError, match="изменился"):
+        uia.press(native, target, 42, sent, lambda: None, guarded=True)
+    assert not sent.is_set()

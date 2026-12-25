@@ -979,6 +979,14 @@ class _Uia:
         Обычно — Invoke; флажок переключается (Toggle), вкладка и переключатель выбираются
         (Select): их «нажатие» тоже работает, но так точнее и ответ правдивее.
         """
+        def ready() -> None:
+            if guarded and (
+                native.CurrentIsPassword != 0 or not native.CurrentIsEnabled
+                or clean_name(native.CurrentName) != element.name
+            ):
+                raise ActionError("Элемент изменился перед нажатием")
+            check()
+
         module = self.module
         interfaces = {
             UIA_INVOKE_PATTERN: module.IUIAutomationInvokePattern,
@@ -1002,13 +1010,11 @@ class _Uia:
             if not unknown:
                 continue
             pattern = unknown.QueryInterface(interface)
-            if guarded and (not native.CurrentIsEnabled or clean_name(native.CurrentName) != element.name):
-                raise ActionError("Элемент изменился перед нажатием")
             collapsed = (
                 pattern_id == UIA_EXPAND_COLLAPSE_PATTERN
                 and pattern.CurrentExpandCollapseState == EXPAND_STATE_COLLAPSED
             )
-            check()
+            ready()
             pressing.set()
             if pattern_id == UIA_INVOKE_PATTERN:
                 pattern.Invoke()
@@ -1028,12 +1034,12 @@ class _Uia:
         if not guarded and winapi.api().GetForegroundWindow() != hwnd:
             winapi.activate_window(hwnd)
 
-        def ready() -> None:
-            check()
+        def check_click() -> None:
+            ready()
             if guarded:
                 _check_point(hwnd, *element.rect.center)
 
-        _mouse_click(*element.rect.center, "left", False, guard=ready)
+        _mouse_click(*element.rect.center, "left", False, guard=check_click)
         pressing.set()
         return "click"
 
