@@ -791,79 +791,101 @@ class TestScreen:
                     flush=True,
                 )
 
-    @pytest.mark.parametrize("events", [False, True])
+    @pytest.mark.parametrize("events", [False, True], ids=["busy", "idle"])
+    @pytest.mark.parametrize("reveal_next", [True, False], ids=["appears", "adjacent"])
     def test_live_new_control_in_one_plan_on_windows(
         self, form: Form, registry: ActionRegistry, capfd: pytest.CaptureFixture[str],
-        events: bool,
+        events: bool, reveal_next: bool, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Второй элемент невидим во время планирования. Обе команды выполняет UI Automation."""
+        """Интервалы между настоящими WM_COMMAND. Ответ на запрос к Terra подставляем в HTTP."""
+        import json
         from unittest.mock import Mock, patch
 
         from assistant.actions.executor import ActionExecutor
-        from assistant.config import LlmConfig
+        from assistant.actions.screen import _Uia
         from assistant.live.desktop import Frame
         from assistant.live.task import LiveTask, Mode
         from assistant.llm.agent import Agent
-        from assistant.llm.client import LlmClient
         from assistant.safety.confirm import StaticConfirmer
         from assistant.safety.policy import SafetyPolicy
         from tests.conftest import RecordingSpeaker
-        from tests.llm_fakes import FakeOpenAI, factory_for, tool_reply
         from tests.test_live_plan import step
+        from tests.test_responses import Server, chatgpt, completed
 
         times: list[float] = []
 
         def reveal(control: int) -> None:
             times.append(time.perf_counter())
-            if control == Form.SAVE:
+            if reveal_next and control == Form.SAVE:
                 winapi.api().ShowWindow(form.remember, 5)
 
-        winapi.api().ShowWindow(form.remember, 0)
+        if reveal_next:
+            winapi.api().ShowWindow(form.remember, 0)
         form.on_click = reveal
         desktop = WindowsDesktop(skip_own=False)
         screen = Screen(desktop)
         frame = while_pumping(lambda: Frame.read(screen, vision=False), events=events)
         index = {e.name: i for i, e in enumerate(frame.visible, 1)}
-        assert frame.window.hwnd == form.hwnd and "Запомнить меня" not in index
-        save = step(index["Сохранить"], "Сохранить", "Запомнить меня")
-        check = step(1, "Запомнить меня", "Запомнить меня вкл")
-        del check["element"]
+        assert frame.window.hwnd == form.hwnd and ("Запомнить меня" not in index) == reveal_next
+        check = step(index.get("Запомнить меня", 1), "Запомнить меня", "Запомнить меня вкл")
+        if reveal_next:
+            del check["element"]
+            steps = [step(index["Сохранить"], "Сохранить", "Запомнить меня"), check]
+            expected = [Form.SAVE, Form.REMEMBER]
+        else:
+            steps = [step(index[name], name) for name in ("Сохранить", "Отмена")]
+            steps.append(check)
+            expected = [Form.SAVE, Form.CANCEL, Form.REMEMBER]
         plan = {
-            "app": frame.window.process, "steps": [save, check],
-            "done": True, "summary": "Флажок установлен.",
+            "app": frame.window.process, "steps": steps, "done": True, "summary": "Флажок установлен.",
         }
-        fake = FakeOpenAI([tool_reply(("run_plan", plan))])
-        cfg = LlmConfig.model_validate({"profile": "ollama", "profiles": {"ollama": {"vision": True}}})
+        fake = Server([completed({
+            "type": "function_call", "id": "fc_1", "call_id": "call_1",
+            "name": "run_plan", "arguments": json.dumps(plan), "status": "completed",
+        })])
+        cfg = chatgpt("gpt-6.1-terra")
         ask = StaticConfirmer(False)
         speaker = RecordingSpeaker()
         agent = Agent(
             cfg, ActionExecutor(registry, SafetyPolicy(), ask, Mock()), speaker, screen=screen,
-            client_factory=lambda: LlmClient(cfg, factory=factory_for(fake)),
+            client_factory=lambda: fake.client(cfg),
         )
         task = LiveTask(
             Mode.ACT, "window", threading.Event(), speaker.say, lambda: None, input_tick=lambda: None
         )
-        with (
-            patch.object(desktop, "screenshot", wraps=desktop.screenshot) as shot,
-            patch.object(desktop, "live_elements", wraps=desktop.live_elements) as reads,
-            patch.object(desktop, "press", wraps=desktop.press) as presses,
-        ):
+        original = _Uia.elements
+        scans: list[float] = []
+
+        def measured(uia: _Uia, *args: Any, **kwargs: Any) -> Any:
+            start = time.perf_counter()
+            result = original(uia, *args, **kwargs)
+            scans.append((time.perf_counter() - start) * 1000)
+            return result
+
+        monkeypatch.setattr(_Uia, "elements", measured)
+        started = time.perf_counter()
+        with patch.object(desktop, "screenshot", wraps=desktop.screenshot) as shot:
             result = while_pumping(
-                lambda: agent.run("Сохрани и запомни меня", task=task, live=True), events=events,
+                lambda: agent.run("Нажми кнопки по порядку", task=task, live=True), events=events,
             )
+        total = (time.perf_counter() - started) * 1000
         assert result.ok and result.requests == len(fake.requests) == 1
+        assert fake.requests[0]["reasoning"] == {"effort": "low"}
         assert speaker.said == ["Флажок установлен."] and not ask.questions
-        assert form.clicked == [Form.SAVE, Form.REMEMBER] and form.checked()
-        assert "data:image/" not in str(fake.requests) and "«Запомнить меня»" not in str(fake.requests)
-        assert not shot.called and presses.call_count == 2 and reads.call_count >= 3
+        assert form.clicked == expected and form.checked()
+        assert not shot.called and "data:image/" not in str(fake.requests)
+        if reveal_next:
+            assert "«Запомнить меня»" not in str(fake.requests)
         if os.environ.get("GITHUB_ACTIONS"):
             kind = "с обработкой событий" if events else "с паузой 10 мс на цикл"
+            layout = "Первая кнопка открыла вторую" if reveal_next else "Три соседние кнопки"
+            gaps = ", ".join(f"{(b - a) * 1000:.0f}" for a, b in zip(times, times[1:], strict=False))
             with capfd.disabled():
                 print(
-                    "\n::notice title=Live / UI Automation::Win32. Первый клик открыл вторую цель. "
-                    f"Один запрос (имитация), 0 снимков, {reads.call_count + presses.call_count} обходов. "
-                    f"Между WM_COMMAND {(times[1] - times[0]) * 1000:.0f} мс. "
-                    f"Окно {kind}.",
+                    f"\n::notice title=Live / UI Automation::Win32. {layout}. "
+                    f"Один запрос Terra low (имитация), 0 снимков. Между WM_COMMAND {gaps} мс. "
+                    f"До первого {1000 * (times[0] - started):.0f} мс, всего {total:.0f} мс. "
+                    f"Полных обходов {len(scans)} за {sum(scans):.0f} мс. Окно {kind}.",
                     flush=True,
                 )
 
