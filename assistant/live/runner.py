@@ -94,6 +94,7 @@ class _Bound:
     before: Tree | None = None
     after: CheckedTree | None = None
     expected_title: str | None = None
+    expected_state: str = ""
     granted: bool = False
     revision: int = 0
 
@@ -257,9 +258,49 @@ class _Bound:
 
         desktop = self.frame.desktop
         if isinstance(desktop, WindowsDesktop):
-            desktop.press(self.frame.window.hwnd, choose, guard=self.guard)
+            # Для нового результата поиска нужно доказать уникальность по всему окну.
+            # Для соседней известной кнопки достаточно заново проверить саму цель.
+            single = self.step.element and (self.step.expect.kind == "none" or self.expected_state)
+            if single:
+                locate(self.frame.seen.elements, target)
+            desktop.press(
+                self.frame.window.hwnd, choose, guard=self.guard, target=target if single else None,
+            )
         else:
             desktop.press(self.frame.window.hwnd, choose)
+
+    def state_goal(self) -> str:
+        """Для точного перехода флажка проверяем его самого, а не совпадение где-то в окне."""
+        target = self.target
+        expect = self.step.expect
+        if (
+            self.step.kind != "click" or expect.kind != "tree_text" or not target
+            or target.kind != "CheckBox" or not target.name or not target.state
+            or not isinstance(self.frame.desktop, WindowsDesktop)
+        ):
+            return ""
+        goal = expect.text.strip().casefold()
+        for state in ("вкл", "выкл", "частично"):
+            if state != target.state and f"{target.name} {state}".casefold() == goal:
+                return state
+        return ""
+
+    def _state_changed(self, revision: int) -> bool:
+        desktop, target = self.frame.desktop, self.target
+        assert target and isinstance(desktop, WindowsDesktop)
+        current = desktop.live_state(self.frame.window.hwnd, target)
+        if current:
+            # Сверяем окно, но не отдаём частичный результат модели как весь кадр.
+            self.frame.current([current])
+            self.after = None
+            return current.state == self.expected_state
+        after = self.frame.current()
+        self.after = CheckedTree(after, revision)
+        try:
+            locate(after.elements, replace(target, state=self.expected_state))
+        except ActionError:
+            return False
+        return True
 
     def perform(self, **args: Any) -> str:
         if self.step.kind == "click" and self.target:
@@ -324,20 +365,26 @@ class _Bound:
         interval = 0.025
         while self.task.checkpoint() and self.time_left() > 0:
             revision = self.task.revision
-            after = self.frame.current()
-            self.after = CheckedTree(after, revision)
-            if expect.kind == "tree_text":
-                # Введённое слово может появиться раньше кнопки с результатом поиска.
-                if (
-                    after.count(expect.text) > count
-                    and (not new_control or after.controls_named(expect.text))
+            if self.expected_state:
+                if self._state_changed(revision):
+                    return True
+            else:
+                after = self.frame.current()
+                self.after = CheckedTree(after, revision)
+                if expect.kind == "tree_text":
+                    # Введённое слово может появиться раньше кнопки с результатом поиска.
+                    if (
+                        after.count(expect.text) > count
+                        and (not new_control or after.controls_named(expect.text))
+                    ):
+                        return True
+                elif expect.kind == "screen_change":
+                    if after.changes(self.before):
+                        return True
+                elif changed_region(
+                    self.frame.region(self.step, original=True), self.frame.region(self.step)
                 ):
                     return True
-            elif expect.kind == "screen_change":
-                if after.changes(self.before):
-                    return True
-            elif changed_region(self.frame.region(self.step, original=True), self.frame.region(self.step)):
-                return True
             remaining = min(deadline - time.monotonic(), self.time_left())
             if remaining <= 0 or self.task.cancel.wait(min(interval, remaining)):
                 break
@@ -447,6 +494,9 @@ def run_plan(
             live_click_risk=binding.click_risk(),
             live_power_question=binding.power_prompt,
         )
+        new_control = i < len(bindings) and bindings[i].step.follows_text
+        if not new_control:
+            binding.expected_state = binding.state_goal()
         with binding.guide():
             result = executor.run(
                 [bound],
@@ -471,7 +521,6 @@ def run_plan(
         check_start = time.monotonic()
         waited = task.waited
         try:
-            new_control = i < len(bindings) and bindings[i].step.follows_text
             if not binding.verify(new_control=new_control):
                 raise ActionError("Нет ожидаемого изменения")
         except ActionError as exc:

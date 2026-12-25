@@ -22,8 +22,9 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
 
 from pydantic import Field
@@ -110,6 +111,8 @@ class Element:
     password: bool = False
     automation_id: str = ""
     state: str = ""
+    # Только локальная подсказка для повторного поиска. COM остаётся в рабочем потоке.
+    native_hwnd: int = field(default=0, compare=False, repr=False)
 
     def spoken(self) -> str:
         """«кнопку «Сохранить»» — для ответа пользователю."""
@@ -459,6 +462,7 @@ UIA_IS_OFFSCREEN = 30022
 UIA_HAS_KEYBOARD_FOCUS = 30008
 UIA_AUTOMATION_ID = 30011
 UIA_IS_PASSWORD = 30019
+UIA_NATIVE_WINDOW_HANDLE = 30020
 UIA_SELECTION_ITEM_IS_SELECTED = 30079
 UIA_TOGGLE_STATE = 30086
 UIA_INVOKE_PATTERN = 10000
@@ -533,6 +537,14 @@ class WindowsDesktop:
             "Окно не ответило вовремя",
         )
 
+    def live_state(self, hwnd: int, target: Element) -> Element | None:
+        """Узнать новое состояние той же цели. Ни COM, ни частичное дерево не кешируем."""
+        def read(uia: _Uia) -> Element | None:
+            pair = uia.probe(hwnd, target, state_change=True)
+            return pair[0] if pair else None
+
+        return self._call(read, "Окно не ответило вовремя")
+
     def look(self, hwnd: int) -> tuple[Rect, Image.Image, list[Element]]:
         """Монитор окна, его снимок и видимые элементы окна."""
 
@@ -583,8 +595,9 @@ class WindowsDesktop:
     def press(
         self, hwnd: int, choose: Callable[[list[Element]], Element], *,
         guard: Callable[[], None] | None = None,
+        target: Element | None = None,
     ) -> tuple[Element, str]:
-        """Находит элемент (choose выбирает из видимых) и нажимает его."""
+        """target допустим, когда для проверки достаточно одного известного элемента."""
         chosen: list[Element] = []
         pressing = threading.Event()
         expired = threading.Event()
@@ -596,7 +609,9 @@ class WindowsDesktop:
                 guard()
 
         def work(uia: _Uia) -> tuple[Element, str]:
-            pairs = uia.elements(hwnd, details=guard is not None, require_complete=True)
+            match = uia.probe(hwnd, target) if target and guard else None
+            # Откат к обходу возможен только до выбора, подтверждения и нажатия.
+            pairs = [match] if match else uia.elements(hwnd, details=guard is not None, require_complete=True)
             element = choose([e for e, _ in pairs])
             chosen.append(element)
             native = next(item for e, item in pairs if e is element)
@@ -798,12 +813,8 @@ class _Uia:
         # или поле пароля. По нему нельзя нажимать или проверять результат шага.
         raise ActionError("Не удалось проверить элементы окна. Попробуйте ещё раз, когда оно загрузится.")
 
-    def _find(self, hwnd: int, details: bool, reduced: bool) -> Any:
-        automation = self.automation
-        root = automation.ElementFromHandle(hwnd)
-        if not root:
-            raise ValueError
-        cache = automation.CreateCacheRequest()
+    def _cache(self, details: bool, reduced: bool) -> Any:
+        cache = self.automation.CreateCacheRequest()
         for prop in (
             UIA_NAME, UIA_CONTROL_TYPE, UIA_BOUNDING_RECTANGLE, UIA_IS_ENABLED, UIA_IS_OFFSCREEN,
             UIA_IS_PASSWORD,
@@ -813,8 +824,17 @@ class _Uia:
             for prop in (UIA_HAS_KEYBOARD_FOCUS, UIA_AUTOMATION_ID):
                 cache.AddProperty(prop)
             if not reduced:
+                cache.AddProperty(UIA_NATIVE_WINDOW_HANDLE)
                 cache.AddProperty(UIA_SELECTION_ITEM_IS_SELECTED)
                 cache.AddProperty(UIA_TOGGLE_STATE)
+        return cache
+
+    def _find(self, hwnd: int, details: bool, reduced: bool) -> Any:
+        automation = self.automation
+        root = automation.ElementFromHandle(hwnd)
+        if not root:
+            raise ValueError
+        cache = self._cache(details, reduced)
         # Некоторые провайдеры не поддерживают сложное условие или свойства шаблонов.
         condition = automation.ControlViewCondition
         if not reduced:
@@ -822,6 +842,38 @@ class _Uia:
                 condition, automation.CreatePropertyCondition(UIA_IS_OFFSCREEN, False)
             )
         return root.FindAllBuildCache(TREE_SCOPE_DESCENDANTS, condition, cache)
+
+    def probe(self, hwnd: int, target: Element, *, state_change: bool = False) -> tuple[Element, Any] | None:
+        """Сверяем одну цель с текущим UIA. Координаты нужны для поиска, не для ввода."""
+        if (
+            target.kind not in INTERACTIVE or target.password or not target.enabled
+            or not target.name or target.name.endswith(("…", "...")) or target.rect.empty
+        ):
+            return None
+        x, y = target.rect.center
+        try:
+            hit = _check_point(hwnd, x, y)
+            cache = self._cache(True, False)
+            if target.native_hwnd and hit == target.native_hwnd and hit != hwnd:
+                item = self.automation.ElementFromHandleBuildCache(hit, cache)
+            else:
+                point = self.module.tagPOINT(x, y)
+                item = self.automation.ElementFromPointBuildCache(point, cache)
+            if not item or item.CachedIsOffscreen != 0:
+                return None
+            actual = self._element(item, False, True, with_state=True)
+            # Положение, тип, полная подпись, доступность и AutomationId должны совпасть.
+            # Смена фокуса после предыдущего клика допустима, смена состояния — лишь при проверке.
+            if target.native_hwnd and target.native_hwnd != actual.native_hwnd:
+                return None
+            expected = replace(
+                target, focused=actual.focused, state=actual.state if state_change else target.state,
+            )
+            if actual == expected:
+                return actual, item
+        except self._read_errors as exc:
+            log.debug("UI Automation, проверка цели (%s)", type(exc).__name__)
+        return None
 
     def _element(self, item: Any, full_names: bool, details: bool, *, with_state: bool) -> Element:
         box = item.CachedBoundingRectangle
@@ -831,6 +883,11 @@ class _Uia:
             raise ValueError
         password = bool(protected)
         name = "Поле пароля" if password else item.CachedName or ""
+        native = 0
+        if details and with_state and not password:
+            # У многих виртуальных элементов нет собственного HWND.
+            with suppress(*self._read_errors):
+                native = item.CachedNativeWindowHandle or 0
         return Element(
             kind=kind,
             name=name if full_names else clean_name(name),
@@ -840,6 +897,7 @@ class _Uia:
             password=password,
             automation_id=(item.CachedAutomationId or "") if details and not password else "",
             state=self._state(item, kind) if details and with_state and not password else "",
+            native_hwnd=native if isinstance(native, int) else 0,
         )
 
     def _state(self, item: Any, kind: str) -> str:
@@ -955,7 +1013,7 @@ def _monitor_of(hwnd: int) -> Rect:
     return Rect(box.left, box.top, box.right, box.bottom)
 
 
-def _check_point(hwnd: int, x: int, y: int) -> None:
+def _check_point(hwnd: int, x: int, y: int) -> int:
     user = winapi.api()
     box = wintypes.RECT()
     hit = user.WindowFromPoint(wintypes.POINT(x, y))
@@ -965,6 +1023,7 @@ def _check_point(hwnd: int, x: int, y: int) -> None:
         and hit and user.GetAncestor(hit, 2) == hwnd  # GA_ROOT
     ):
         raise ActionError("Точка вне окна или перекрыта другим окном")
+    return hit
 
 
 def _mouse_click(

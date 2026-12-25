@@ -44,6 +44,7 @@ if sys.platform == "win32":
         wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
     )  # fmt: skip
     user32.DestroyWindow.argtypes = (wintypes.HWND,)
+    user32.SetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPCWSTR)
     user32.EnableWindow.argtypes = (wintypes.HWND, wintypes.BOOL)
     user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
     user32.IsWindow.argtypes = (wintypes.HWND,)
@@ -888,6 +889,25 @@ class TestScreen:
                     f"Полных обходов {len(scans)} за {sum(scans):.0f} мс. Окно {kind}.",
                     flush=True,
                 )
+        if not reveal_next:
+            # Только первый кадр. Все три цели и итоговое состояние проверены точечно.
+            assert len(scans) == 1
+
+    def test_live_probe_with_and_without_own_hwnd(self, form: Form) -> None:
+        """Контроль без собственного HWND, как в браузере, ищется по точке через UIA."""
+        from dataclasses import replace
+
+        from assistant.live.desktop import Frame
+
+        desktop = WindowsDesktop(skip_own=False)
+        frame = while_pumping(lambda: Frame.read(Screen(desktop), vision=False), events=True)
+        target = frame.seen.unique_control("Сохранить")
+        for candidate in (target, replace(target, native_hwnd=0)):
+            found = while_pumping(lambda item=candidate: desktop.live_state(form.hwnd, item), events=True)
+            assert found == target
+        assert user32.SetWindowTextW(form.save, "Другая кнопка")
+        assert while_pumping(lambda: desktop.live_state(form.hwnd, target), events=True) is None
+        assert not form.clicked
 
     def test_live_recovers_before_pressing_native_button(
         self, form: Form, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],

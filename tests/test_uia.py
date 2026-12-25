@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -171,3 +172,65 @@ def test_press_failure_is_never_retried_or_disclosed(
     assert calls == [42]
     assert "личный заголовок" not in str(caught.value) + caplog.text
     assert "ValueError" not in str(caught.value)
+
+
+@pytest.mark.parametrize("child", [0, 99])
+def test_probe_reads_exact_target_again_without_enumerating_siblings(
+    child: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uia = provider()
+    uia.module = Mock()
+    old = Control()
+    old.CachedNativeWindowHandle = child
+    target = uia._element(old, False, True, with_state=True)
+    current = Control()
+    current.CachedNativeWindowHandle = child
+    current.CachedHasKeyboardFocus = True
+    hit = Mock(return_value=child or 42)
+    monkeypatch.setattr(screen, "_check_point", hit)
+    query = (
+        uia.automation.ElementFromHandleBuildCache if child else uia.automation.ElementFromPointBuildCache
+    )
+    query.return_value = current
+    assert uia.probe(42, target) == (replace(target, focused=True), current)
+    query.assert_called_once()
+    hit.assert_called_once_with(42, *target.rect.center)
+    uia.automation.ElementFromHandle.assert_not_called()
+
+
+@pytest.mark.parametrize(("attribute", "value"), [
+    ("CachedControlType", 50002),
+    ("CachedName", "Удалить"),
+    ("CachedAutomationId", "other"),
+    ("CachedIsEnabled", False),
+    ("CachedIsPassword", True),
+    ("CachedIsOffscreen", True),
+    ("CachedBoundingRectangle", Rect(11, 10, 111, 30)),
+    ("CachedNativeWindowHandle", 999),
+])
+def test_probe_never_accepts_a_changed_target(
+    attribute: str, value: object, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uia = provider()
+    monkeypatch.setattr(screen, "_check_point", lambda *_: 99)
+    current = Control()
+    current.CachedNativeWindowHandle = 99
+    target = uia._element(current, False, True, with_state=True)
+    setattr(current, attribute, value)
+    uia.automation.ElementFromHandleBuildCache.return_value = current
+    assert uia.probe(42, target) is None
+    assert uia.probe(42, target, state_change=True) is None
+
+
+def test_probe_state_changes_only_allowed_as_proof(monkeypatch: pytest.MonkeyPatch) -> None:
+    uia = provider()
+    monkeypatch.setattr(screen, "_check_point", lambda *_: 99)
+    current = Control()
+    current.CachedNativeWindowHandle = 99
+    current.CachedControlType = 50002
+    target = uia._element(current, False, True, with_state=True)
+    current.GetCachedPropertyValue = Mock(return_value=0)
+    uia.automation.ElementFromHandleBuildCache.return_value = current
+    assert target.state == "вкл"
+    assert uia.probe(42, target) is None
+    assert uia.probe(42, target, state_change=True) == (replace(target, state="выкл"), current)
